@@ -10,6 +10,8 @@ pub struct CodeGraph {
     pub imported_by: HashMap<String, HashSet<String>>,
     /// interface/trait name -> list of implementing block symbol_ids
     pub interface_impls: HashMap<String, Vec<String>>,
+    /// callee symbol name -> sorted caller symbol_ids (deterministic reverse call index)
+    pub called_by: HashMap<String, Vec<String>>,
     /// symbol_id -> DI bindings declared on it
     pub di_bindings: HashMap<String, Vec<String>>,
     /// file_path -> centrality score (in-degree + out-degree)
@@ -59,7 +61,8 @@ impl CodeGraph {
             }
         }
 
-        // Index interface -> implementations and DI bindings.
+        // Index interface -> implementations, reverse calls, and DI bindings.
+        let mut called_by_sets: HashMap<String, BTreeSet<String>> = HashMap::new();
         for block in blocks {
             for iface in &block.implements {
                 graph
@@ -68,11 +71,22 @@ impl CodeGraph {
                     .or_default()
                     .push(block.symbol_id.clone());
             }
+            for callee in &block.calls {
+                if callee != &block.name {
+                    called_by_sets
+                        .entry(callee.clone())
+                        .or_default()
+                        .insert(block.symbol_id.clone());
+                }
+            }
             if !block.di_bindings.is_empty() {
                 graph
                     .di_bindings
                     .insert(block.symbol_id.clone(), block.di_bindings.clone());
             }
+        }
+        for (callee, callers) in called_by_sets {
+            graph.called_by.insert(callee, callers.into_iter().collect());
         }
 
         // Compute module centrality and mark top hubs.

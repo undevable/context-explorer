@@ -1,4 +1,5 @@
 use crate::assembler::ContextAssembler;
+use crate::lsp::{language_for_path, LspManager};
 use crate::model_port::{build_model_adapter, DecisionModelPort};
 use crate::normalizer::QueryNormalizer;
 use crate::relevance::{RelevanceEngine, ScoreRequest, ScoringThresholds};
@@ -57,6 +58,7 @@ pub struct EngineService {
     pub normalizer: QueryNormalizer,
     pub retriever: CandidateRetriever,
     pub relevance: RelevanceEngine,
+    pub lsp: Arc<LspManager>,
     pub metrics: Arc<Metrics>,
 
     model_semaphore: Arc<Semaphore>,
@@ -78,6 +80,7 @@ impl EngineService {
         let store = Arc::new(IndexStore::new());
         let indexer = Arc::new(WorkspaceIndexer::new(store, &config.index));
         let max_conc = config.limits.max_concurrent_model_requests.max(1);
+        let lsp = Arc::new(LspManager::new(config.lsp.clone()));
 
         Self {
             config,
@@ -86,6 +89,7 @@ impl EngineService {
             normalizer: QueryNormalizer::new(),
             retriever: CandidateRetriever::new(),
             relevance: RelevanceEngine::new(ScoringThresholds::default()),
+            lsp,
             metrics: Arc::new(Metrics::new()),
             model_semaphore: Arc::new(Semaphore::new(max_conc)),
             queued_requests: Arc::new(AtomicUsize::new(0)),
@@ -154,6 +158,13 @@ impl EngineService {
             .evict_idle_worktrees(self.config.daemon.worktree_idle_evict, &active);
         for root in &evicted {
             self.indexer.stop_watcher(root);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let lsp = Arc::clone(&self.lsp);
+                let r = root.clone();
+                handle.spawn(async move {
+                    lsp.evict_workspace(&r).await;
+                });
+            }
         }
         evicted.len()
     }
@@ -225,6 +236,15 @@ impl EngineService {
             .retrieve(&normalized, input.task_type, &snapshot, MAX_CANDIDATES);
         let pinned_count = candidates.iter().filter(|c| c.pinned).count();
 
+        // Lazily start LSP for the primary candidate's language without blocking.
+        if self.config.lsp.enabled {
+            if let Some(top) = candidates.first() {
+                if let Some(lang) = language_for_path(&top.block.file_path) {
+                    self.lsp.ensure_started(&canonical_root, lang);
+                }
+            }
+        }
+
         // 2. Decide between full scoring and degraded path (§8.2, §11.2).
         let mut degraded_reason: Option<DegradedReason> = None;
         let outcome = if snapshot.index_state == IndexState::Warming {
@@ -280,12 +300,22 @@ impl EngineService {
             }
         };
 
-        // 3. Context assembly & reading exact bytes from disk (§8.1).
-        let assembly = ContextAssembler::assemble(
+        // 3. Optional LSP enrichment + context assembly from disk (§8.1).
+        let lsp_related = if self.config.lsp.enabled {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            self.lsp
+                .enrich_blocks(&canonical_root, &snapshot, &outcome.scored_blocks, remaining)
+                .await
+        } else {
+            Vec::new()
+        };
+
+        let assembly = ContextAssembler::assemble_with_lsp(
             &canonical_root,
             &snapshot,
             &outcome.scored_blocks,
             input.token_budget,
+            &lsp_related,
         );
 
         let latency_ms = started.elapsed().as_millis() as u64;

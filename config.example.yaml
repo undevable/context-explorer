@@ -27,5 +27,11 @@ index:
   extra_ignore_file: .cxignore
   max_file_bytes: 1048576
 
+lsp:
+  enabled: true                # optional LSP enrichment (rust-analyzer, gopls, clangd, etc.)
+  request_timeout_ms: 800
+  # servers:                   # optional per-language command overrides
+  #   rust: ["rust-analyzer"]
+
 observability:
   trace_dir: null              # set to a local directory to record exact model inputs

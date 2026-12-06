@@ -655,6 +655,9 @@ limits:
 index:
   extra_ignore_file: .cxignore
   max_file_bytes: 1048576
+lsp:
+  enabled: true                # optional LSP enrichment (references/implementations)
+  request_timeout_ms: 800
 ```
 
 ---

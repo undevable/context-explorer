@@ -110,6 +110,7 @@ pub async fn run_daemon(
             }
         }
     }
+    service.lsp.shutdown_all().await;
     Ok(())
 }
 
@@ -203,6 +204,7 @@ async fn handle_connection(
                     "daemon_version": env!("CARGO_PKG_VERSION"),
                     "sessions": service.session_count(),
                     "worktrees": service.indexer.store().worktree_count(),
+                    "lsp_servers": service.lsp.active_server_count(),
                     "metrics": service.metrics.snapshot(),
                 });
                 JsonRpcResponse::ok(id, status)

@@ -30,11 +30,30 @@ impl ContextAssembler {
         scored: &[ScoredBlock],
         token_budget: usize,
     ) -> AssemblyResult {
+        Self::assemble_with_lsp(canonical_root, snapshot, scored, token_budget, &[])
+    }
+
+    pub fn assemble_with_lsp(
+        canonical_root: &Path,
+        snapshot: &WorktreeSnapshot,
+        scored: &[ScoredBlock],
+        token_budget: usize,
+        lsp_related: &[(Block, String)],
+    ) -> AssemblyResult {
         let mut already_included: HashSet<String> =
             scored.iter().map(|s| s.block.symbol_id.clone()).collect();
 
-        // 1. Expand related definitions & non-destructive DI groups for `full` blocks (§8.1).
+        // 1. Expand related definitions (LSP-resolved -> local/import calls -> called_by fallback)
+        //    & non-destructive DI groups for `full` blocks (§8.1).
         let mut related_blocks: Vec<(Block, String)> = Vec::new();
+        for (block, parent_sym) in lsp_related {
+            if related_blocks.len() >= MAX_RELATED_DEFS {
+                break;
+            }
+            if already_included.insert(block.symbol_id.clone()) {
+                related_blocks.push((block.clone(), parent_sym.clone()));
+            }
+        }
         let mut di_groups: Vec<(String, Vec<Block>)> = Vec::new();
         let mut di_group_by_sym: HashMap<String, String> = HashMap::new();
 
@@ -90,6 +109,22 @@ impl ContextAssembler {
                     if let Some(target) = resolve_related_def(&sb.block, callee, snapshot) {
                         if already_included.insert(target.symbol_id.clone()) {
                             related_blocks.push((target.clone(), sb.block.symbol_id.clone()));
+                        }
+                    }
+                }
+            }
+
+            // Deterministic reverse-call (`called_by`) fallback when LSP is unavailable/warming.
+            if related_blocks.len() < MAX_RELATED_DEFS {
+                if let Some(callers) = snapshot.graph.called_by.get(&sb.block.name) {
+                    for caller_id in callers.iter().take(2) {
+                        if related_blocks.len() >= MAX_RELATED_DEFS {
+                            break;
+                        }
+                        if already_included.insert(caller_id.clone()) {
+                            if let Some(b) = snapshot.block(caller_id) {
+                                related_blocks.push((b.clone(), sb.block.symbol_id.clone()));
+                            }
                         }
                     }
                 }

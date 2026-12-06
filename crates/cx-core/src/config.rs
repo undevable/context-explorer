@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,7 +17,33 @@ pub struct Config {
     #[serde(default)]
     pub index: IndexConfig,
     #[serde(default)]
+    pub lsp: LspConfig,
+    #[serde(default)]
     pub observability: ObservabilityConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LspConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_lsp_timeout_ms")]
+    pub request_timeout_ms: u64,
+    #[serde(default)]
+    pub servers: HashMap<String, Vec<String>>,
+}
+
+fn default_lsp_timeout_ms() -> u64 {
+    800
+}
+
+impl Default for LspConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            request_timeout_ms: default_lsp_timeout_ms(),
+            servers: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

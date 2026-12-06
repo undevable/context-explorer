@@ -728,3 +728,108 @@ async fn remote_adapter_sends_bearer_auth_and_parses_envelopes() {
 
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn lsp_enrichment_resolves_cross_file_references_within_deadline() {
+    let dir = TempDir::new().unwrap();
+    write_file(
+        dir.path(),
+        "src/core.rs",
+        "pub fn compute_secret_hash(input: &str) -> usize {\n    input.len()\n}\n",
+    );
+    write_file(
+        dir.path(),
+        "src/caller.rs",
+        "pub fn entry_point() -> usize {\n    let x = 1;\n    x + 2\n}\n",
+    );
+
+    let root_canon = fs::canonicalize(dir.path()).unwrap();
+    let caller_uri = format!("file://{}/src/caller.rs", root_canon.display());
+
+    // Minimal Content-Length JSON-RPC mock LSP server in Python.
+    let py_server = format!(
+        r#"
+import json, sys
+def read_msg():
+    cl = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        s = line.decode().strip()
+        if not s:
+            break
+        if s.lower().startswith("content-length:"):
+            cl = int(s.split(":", 1)[1].strip())
+    if cl is None:
+        return None
+    return json.loads(sys.stdin.buffer.read(cl).decode())
+def send_msg(obj):
+    data = json.dumps(obj).encode()
+    sys.stdout.buffer.write(f"Content-Length: {{len(data)}}\r\n\r\n".encode() + data)
+    sys.stdout.buffer.flush()
+while True:
+    m = read_msg()
+    if m is None:
+        break
+    method = m.get("method")
+    if method == "initialize":
+        send_msg({{"jsonrpc": "2.0", "id": m["id"], "result": {{"capabilities": {{"referencesProvider": True}}}}}})
+    elif method == "textDocument/references":
+        send_msg({{"jsonrpc": "2.0", "id": m["id"], "result": [{{"uri": "{caller_uri}", "range": {{"start": {{"line": 1, "character": 4}}, "end": {{"line": 1, "character": 5}}}}}}]}})
+    elif method == "shutdown":
+        send_msg({{"jsonrpc": "2.0", "id": m["id"], "result": None}})
+    elif method == "exit":
+        break
+"#
+    );
+
+    let mut cfg = make_config(dir.path());
+    cfg.lsp.enabled = true;
+    cfg.lsp.request_timeout_ms = 2000;
+    cfg.lsp.servers.insert(
+        "rust".to_string(),
+        vec!["python3".into(), "-u".into(), "-c".into(), py_server],
+    );
+
+    let svc = EngineService::new(cfg);
+    svc.indexer.ensure_indexed_sync(&root_canon);
+    svc.lsp.ensure_started(&root_canon, "rust");
+
+    // Wait briefly for mock LSP initialize handshake.
+    for _ in 0..40 {
+        if let Some(c) = svc.lsp.ensure_started(&root_canon, "rust") {
+            if c.is_ready() {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    let out = svc
+        .explore_codebase(
+            None,
+            ExploreCodebaseInput {
+                intent: "compute_secret_hash".into(),
+                keywords_or_symbols: vec!["compute_secret_hash".into()],
+                task_type: TaskType::Explain,
+                scope_hints: vec![],
+                workspace_root: root_canon.display().to_string(),
+                token_budget: 4000,
+            },
+        )
+        .await
+        .unwrap();
+
+    let caller = out
+        .blocks
+        .iter()
+        .find(|b| b.symbol_id == "src/caller.rs::entry_point")
+        .expect("LSP references must include src/caller.rs::entry_point");
+    assert_eq!(
+        caller.related_to.as_deref(),
+        Some("src/core.rs::compute_secret_hash")
+    );
+
+    svc.lsp.shutdown_all().await;
+}
