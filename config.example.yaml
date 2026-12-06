@@ -1,0 +1,29 @@
+daemon:
+  socket: auto                 # per-user runtime directory
+  idle_exit: 30m               # exit when no session has been connected this long
+  worktree_idle_evict: 60m     # drop per-worktree state when unused this long
+
+workspaces:
+  allow:
+    - /Users/thu/code
+    - /Users/thu/worktrees
+
+model:
+  backend: ollama              # ollama | sglang | vllm | mock
+  url: http://127.0.0.1:11434
+  model: clef-flash:9b-mlx-bf16
+  idle_unload: 15m
+  warmup_on_start: true
+
+limits:
+  deadline_ms: 3000
+  default_token_budget: 6000
+  client_max_output_tokens: 20000   # keep below the client's MCP output limit
+  max_concurrent_model_requests: 1
+
+index:
+  extra_ignore_file: .clefignore
+  max_file_bytes: 1048576
+
+observability:
+  trace_dir: null              # set to a local directory to record exact model inputs
