@@ -62,7 +62,6 @@ pub struct WorkspacesConfig {
 pub enum ModelBackend {
     #[default]
     Ollama,
-    Cloudflare,
     Remote,
     Sglang,
     Vllm,
@@ -81,8 +80,6 @@ pub struct ModelConfig {
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account_id: Option<String>,
     #[serde(default = "default_idle_unload", with = "humantime_serde")]
     pub idle_unload: Duration,
     #[serde(default = "default_true")]
@@ -113,7 +110,6 @@ impl Default for ModelConfig {
             model: default_model_name(),
             api_key: None,
             api_key_env: None,
-            account_id: None,
             idle_unload: default_idle_unload(),
             warmup_on_start: true,
         }
@@ -129,7 +125,7 @@ fn non_empty_env(name: &str) -> Option<String> {
 
 impl ModelConfig {
     /// Resolve API key in priority order:
-    /// `CX_API_KEY` -> configured `api_key_env` -> `CLOUDFLARE_API_TOKEN` (for Cloudflare) -> `api_key`.
+    /// `CX_API_KEY` -> configured `api_key_env` -> `api_key`.
     pub fn resolve_api_key(&self) -> Option<String> {
         if let Some(k) = non_empty_env("CX_API_KEY") {
             return Some(k);
@@ -139,24 +135,7 @@ impl ModelConfig {
                 return Some(k);
             }
         }
-        if self.backend == ModelBackend::Cloudflare {
-            if let Some(k) = non_empty_env("CLOUDFLARE_API_TOKEN") {
-                return Some(k);
-            }
-        }
         self.api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(ToString::to_string)
-    }
-
-    /// Resolve Cloudflare account ID (`CLOUDFLARE_ACCOUNT_ID` -> `account_id`).
-    pub fn resolve_account_id(&self) -> Option<String> {
-        if let Some(id) = non_empty_env("CLOUDFLARE_ACCOUNT_ID") {
-            return Some(id);
-        }
-        self.account_id
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty())
@@ -168,7 +147,6 @@ impl ModelConfig {
         if let Some(b) = non_empty_env("CX_MODEL_BACKEND") {
             match b.to_ascii_lowercase().as_str() {
                 "ollama" => self.backend = ModelBackend::Ollama,
-                "cloudflare" => self.backend = ModelBackend::Cloudflare,
                 "remote" => self.backend = ModelBackend::Remote,
                 "sglang" => self.backend = ModelBackend::Sglang,
                 "vllm" => self.backend = ModelBackend::Vllm,
@@ -321,16 +299,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_api_key_and_account_id_from_config_or_env() {
+    fn resolves_api_key_from_config_or_env() {
         let mut cfg = ModelConfig {
-            backend: ModelBackend::Cloudflare,
+            backend: ModelBackend::Remote,
             api_key: Some("  inline-secret  ".into()),
             api_key_env: Some("CX_TEST_CUSTOM_KEY".into()),
-            account_id: Some("acct-123".into()),
             ..Default::default()
         };
         assert_eq!(cfg.resolve_api_key().as_deref(), Some("inline-secret"));
-        assert_eq!(cfg.resolve_account_id().as_deref(), Some("acct-123"));
 
         std::env::set_var("CX_TEST_CUSTOM_KEY", "from-custom-env");
         assert_eq!(cfg.resolve_api_key().as_deref(), Some("from-custom-env"));

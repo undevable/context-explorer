@@ -641,11 +641,10 @@ daemon:
 workspaces:
   allow: [/Users/thu/code, /Users/thu/worktrees]
 model:
-  backend: ollama              # ollama | cloudflare | remote | sglang | vllm | mock
+  backend: ollama              # ollama | remote | sglang | vllm | mock
   url: http://127.0.0.1:11434  # or remote endpoint (env: CX_MODEL_URL)
-  model: clef-flash:latest     # or @cf/cloudflare/clef-flash (env: CX_MODEL_NAME)
-  # api_key_env: CX_API_KEY    # optional env var for Bearer token (or CLOUDFLARE_API_TOKEN)
-  # account_id: null           # optional Cloudflare account ID (or CLOUDFLARE_ACCOUNT_ID)
+  model: clef-flash:latest     # decision model name (env: CX_MODEL_NAME)
+  # api_key_env: CX_API_KEY    # optional env var for Bearer token
   idle_unload: 15m
   warmup_on_start: true
 limits:
