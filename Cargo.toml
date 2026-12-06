@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/clef-core",
-    "crates/clef-index",
-    "crates/clef-engine",
-    "crates/clef-daemon",
-    "crates/clef-cli",
+    "crates/ctxex-core",
+    "crates/ctxex-index",
+    "crates/ctxex-engine",
+    "crates/ctxex-daemon",
+    "crates/ctxex-cli",
 ]
 
 [workspace.package]

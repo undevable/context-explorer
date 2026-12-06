@@ -1,0 +1,363 @@
+use crate::assembler::ContextAssembler;
+use crate::model_port::{build_model_adapter, DecisionModelPort};
+use crate::normalizer::QueryNormalizer;
+use crate::relevance::{RelevanceEngine, ScoringThresholds};
+use crate::resolver::SymbolResolver;
+use crate::retriever::{CandidateRetriever, MAX_CANDIDATES};
+use ctxex_core::config::Config;
+use ctxex_core::metrics::Metrics;
+use ctxex_core::security::{validate_workspace_root, CtxexError};
+use ctxex_core::types::{
+    DegradedReason, ExploreCodebaseInput, ExploreCodebaseOutput, ExploreStats, IndexState,
+    ResolveSymbolInput, ResolveSymbolOutput,
+};
+use ctxex_index::indexer::WorkspaceIndexer;
+use ctxex_index::store::IndexStore;
+use dashmap::DashMap;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
+use tracing::{info, warn};
+use uuid::Uuid;
+
+const CACHE_TTL: Duration = Duration::from_secs(60);
+
+struct CachedExplore {
+    output: ExploreCodebaseOutput,
+    inserted_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionInfo {
+    pub session_id: String,
+    pub client_name: String,
+    pub pid: u32,
+    pub workspaces: HashSet<PathBuf>,
+}
+
+/// Coordinates sessions, worktrees, machine-wide model queue, deadlines, degraded fallback,
+/// and cross-session result cache (§6.2, §8.1, §8.2, §11.2).
+pub struct EngineService {
+    pub config: Config,
+    pub indexer: Arc<WorkspaceIndexer>,
+    pub model: Arc<dyn DecisionModelPort>,
+    pub normalizer: QueryNormalizer,
+    pub retriever: CandidateRetriever,
+    pub relevance: RelevanceEngine,
+    pub metrics: Arc<Metrics>,
+
+    model_semaphore: Arc<Semaphore>,
+    queued_requests: Arc<AtomicUsize>,
+    result_cache: DashMap<String, CachedExplore>,
+
+    sessions: DashMap<String, SessionInfo>,
+    last_session_disconnect: parking_lot::Mutex<Option<Instant>>,
+}
+
+impl EngineService {
+    pub fn new(config: Config) -> Self {
+        let model = build_model_adapter(&config.model);
+        Self::with_model(config, model)
+    }
+
+    pub fn with_model(config: Config, model: Arc<dyn DecisionModelPort>) -> Self {
+        let store = Arc::new(IndexStore::new());
+        let indexer = Arc::new(WorkspaceIndexer::new(store, &config.index));
+        let max_conc = config.limits.max_concurrent_model_requests.max(1);
+
+        Self {
+            config,
+            indexer,
+            model,
+            normalizer: QueryNormalizer::new(),
+            retriever: CandidateRetriever::new(),
+            relevance: RelevanceEngine::new(ScoringThresholds::default()),
+            metrics: Arc::new(Metrics::new()),
+            model_semaphore: Arc::new(Semaphore::new(max_conc)),
+            queued_requests: Arc::new(AtomicUsize::new(0)),
+            result_cache: DashMap::new(),
+            sessions: DashMap::new(),
+            last_session_disconnect: parking_lot::Mutex::new(None),
+        }
+    }
+
+    pub fn register_session(&self, client_name: String, pid: u32) -> String {
+        let session_id = Uuid::new_v4().to_string();
+        self.sessions.insert(
+            session_id.clone(),
+            SessionInfo {
+                session_id: session_id.clone(),
+                client_name,
+                pid,
+                workspaces: HashSet::new(),
+            },
+        );
+        *self.last_session_disconnect.lock() = None;
+
+        // Fire-and-forget warm-up request if enabled (§8.5, §10).
+        if self.config.model.warmup_on_start {
+            let model = Arc::clone(&self.model);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = model.warmup().await;
+                });
+            }
+        }
+        session_id
+    }
+
+    pub fn unregister_session(&self, session_id: &str) {
+        self.sessions.remove(session_id);
+        if self.sessions.is_empty() {
+            *self.last_session_disconnect.lock() = Some(Instant::now());
+        }
+    }
+
+    pub fn session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    pub fn should_idle_exit(&self) -> bool {
+        if !self.sessions.is_empty() {
+            return false;
+        }
+        if let Some(ts) = *self.last_session_disconnect.lock() {
+            return ts.elapsed() >= self.config.daemon.idle_exit;
+        }
+        false
+    }
+
+    pub fn evict_idle_worktrees(&self) -> usize {
+        let mut active = HashSet::new();
+        for entry in self.sessions.iter() {
+            active.extend(entry.value().workspaces.iter().cloned());
+        }
+        self.indexer
+            .store()
+            .evict_idle_worktrees(self.config.daemon.worktree_idle_evict, &active)
+    }
+
+    /// Execute `explore_codebase` end-to-end (§8.1, §8.2, §9.1).
+    pub async fn explore_codebase(
+        &self,
+        session_id: Option<&str>,
+        input: ExploreCodebaseInput,
+    ) -> Result<ExploreCodebaseOutput, CtxexError> {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(self.config.limits.deadline_ms.max(200));
+
+        input
+            .validate(self.config.limits.client_max_output_tokens)
+            .map_err(CtxexError::InvalidInput)?;
+
+        let canonical_root =
+            validate_workspace_root(&input.workspace_root, &self.config.workspaces.allow)?;
+
+        if let Some(sid) = session_id {
+            if let Some(mut sess) = self.sessions.get_mut(sid) {
+                sess.workspaces.insert(canonical_root.clone());
+            }
+        }
+
+        // Ensure worktree is indexed and watched.
+        let indexer = Arc::clone(&self.indexer);
+        let root_for_idx = canonical_root.clone();
+        let snapshot = tokio::task::spawn_blocking(move || {
+            indexer.ensure_indexed_sync(&root_for_idx)
+        })
+        .await
+        .map_err(|e| CtxexError::Internal(e.to_string()))?;
+
+        if snapshot.blocks.is_empty() && snapshot.index_state == IndexState::Warming {
+            return Err(CtxexError::WorkspaceNotIndexed(
+                canonical_root.display().to_string(),
+            ));
+        }
+
+        // Shared result cache check (§6.2, §11.2).
+        let cache_key = compute_cache_key(&canonical_root, &snapshot.index_version, &input);
+        if let Some(entry) = self.result_cache.get(&cache_key) {
+            if entry.inserted_at.elapsed() <= CACHE_TTL {
+                let mut cached = entry.output.clone();
+                cached.stats.latency_ms = started.elapsed().as_millis() as u64;
+                self.metrics.record_explore(
+                    cached.stats.latency_ms,
+                    cached.stats.degraded_reason,
+                    cached.stats.widened_query,
+                    cached.stats.budget_exhausted,
+                    true,
+                );
+                return Ok(cached);
+            }
+        }
+
+        // 1. Normalize query + retrieve candidates.
+        let normalized = self.normalizer.normalize(&input);
+        let candidates = self
+            .retriever
+            .retrieve(&normalized, input.task_type, &snapshot, MAX_CANDIDATES);
+        let pinned_count = candidates.iter().filter(|c| c.pinned).count();
+
+        // 2. Decide between full scoring and degraded path (§8.2, §11.2).
+        let mut degraded_reason: Option<DegradedReason> = None;
+        let outcome = if snapshot.index_state == IndexState::Warming {
+            degraded_reason = Some(DegradedReason::IndexWarming);
+            RelevanceEngine::degraded_from_candidates(&candidates)
+        } else {
+            let queued_before = self.queued_requests.fetch_add(1, Ordering::SeqCst);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            // Estimate ~600ms per queued request ahead of us; if wait would blow deadline, degrade immediately.
+            let est_wait = Duration::from_millis((queued_before as u64) * 600);
+            let res = if est_wait + Duration::from_millis(250) >= remaining {
+                degraded_reason = Some(DegradedReason::QueueTimeout);
+                RelevanceEngine::degraded_from_candidates(&candidates)
+            } else {
+                let acquire = tokio::time::timeout(
+                    remaining.saturating_sub(Duration::from_millis(200)),
+                    self.model_semaphore.acquire(),
+                )
+                .await;
+
+                match acquire {
+                    Ok(Ok(_permit)) => {
+                        match self
+                            .relevance
+                            .score_candidates(
+                                self.model.as_ref(),
+                                &self.retriever,
+                                &normalized,
+                                input.task_type,
+                                &snapshot,
+                                &candidates,
+                                deadline,
+                                self.config.observability.trace_dir.as_deref(),
+                            )
+                            .await
+                        {
+                            Ok(o) => o,
+                            Err(err) => {
+                                warn!(error = %err, "decision model failed; serving degraded response");
+                                degraded_reason = Some(err.to_degraded_reason());
+                                RelevanceEngine::degraded_from_candidates(&candidates)
+                            }
+                        }
+                    }
+                    _ => {
+                        degraded_reason = Some(DegradedReason::QueueTimeout);
+                        RelevanceEngine::degraded_from_candidates(&candidates)
+                    }
+                }
+            };
+            self.queued_requests.fetch_sub(1, Ordering::SeqCst);
+            res
+        };
+
+        // 3. Context assembly & reading exact bytes from disk (§8.1).
+        let assembly = ContextAssembler::assemble(
+            &canonical_root,
+            &snapshot,
+            &outcome.scored_blocks,
+            input.token_budget,
+        );
+
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let output = ExploreCodebaseOutput {
+            stats: ExploreStats {
+                index_version: snapshot.index_version.clone(),
+                index_state: snapshot.index_state,
+                candidates: candidates.len(),
+                scored: outcome.scored_count,
+                pinned: pinned_count,
+                degraded: degraded_reason.is_some(),
+                degraded_reason,
+                widened_query: outcome.widened_query,
+                latency_ms,
+                estimated_tokens: assembly.estimated_tokens,
+                budget_exhausted: assembly.budget_exhausted,
+                max_p_full: outcome.max_p_full,
+            },
+            blocks: assembly.blocks,
+            low_confidence_hint: outcome.low_confidence_hint,
+        };
+
+        // Cache non-warming results across sessions.
+        if snapshot.index_state == IndexState::Ready {
+            self.result_cache.insert(
+                cache_key,
+                CachedExplore {
+                    output: output.clone(),
+                    inserted_at: Instant::now(),
+                },
+            );
+        }
+
+        self.metrics.record_explore(
+            latency_ms,
+            degraded_reason,
+            outcome.widened_query,
+            assembly.budget_exhausted,
+            false,
+        );
+
+        info!(
+            workspace = %canonical_root.display(),
+            index_version = %output.stats.index_version,
+            candidates = output.stats.candidates,
+            returned = output.blocks.len(),
+            degraded = output.stats.degraded,
+            latency_ms = latency_ms,
+            "explore_codebase completed"
+        );
+
+        Ok(output)
+    }
+
+    /// Execute `resolve_symbol` (§8.3, §9.2).
+    pub async fn resolve_symbol(
+        &self,
+        session_id: Option<&str>,
+        input: ResolveSymbolInput,
+    ) -> Result<ResolveSymbolOutput, CtxexError> {
+        input.validate().map_err(CtxexError::InvalidInput)?;
+        let canonical_root =
+            validate_workspace_root(&input.workspace_root, &self.config.workspaces.allow)?;
+
+        if let Some(sid) = session_id {
+            if let Some(mut sess) = self.sessions.get_mut(sid) {
+                sess.workspaces.insert(canonical_root.clone());
+            }
+        }
+
+        let indexer = Arc::clone(&self.indexer);
+        let root_for_idx = canonical_root.clone();
+        let snapshot = tokio::task::spawn_blocking(move || {
+            indexer.ensure_indexed_sync(&root_for_idx)
+        })
+        .await
+        .map_err(|e| CtxexError::Internal(e.to_string()))?;
+
+        let out = SymbolResolver::resolve(&canonical_root, &snapshot, &input);
+        self.metrics.record_resolve(out.status);
+        Ok(out)
+    }
+}
+
+fn compute_cache_key(
+    root: &std::path::Path,
+    index_version: &str,
+    input: &ExploreCodebaseInput,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(root.to_string_lossy().as_bytes());
+    hasher.update(b"|");
+    hasher.update(index_version.as_bytes());
+    hasher.update(b"|");
+    if let Ok(js) = serde_json::to_vec(input) {
+        hasher.update(&js);
+    }
+    hex::encode(hasher.finalize())
+}

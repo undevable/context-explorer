@@ -1,0 +1,70 @@
+# AGENTS.md — `context-explorer` (`ctxex`)
+
+Guide for coding agents and contributors working in this repository.
+
+## 1. Overview & Naming
+
+`context-explorer` is a local code context engine for coding agents (Claude Code, Zed, `dsh`, …). It answers *"Given this task, which code in this workspace matters, and how much of it do I need to see?"* in a single MCP call, returning exact code blocks read from disk as `full` or `skeleton` within a caller-supplied `token_budget`.
+
+- **CLI / MCP bridge binary:** `ctxex` (`ctxex mcp`, `ctxex status`, `ctxex shutdown`, `ctxex config-init`). Do **not** use `clef-flash` as a CLI, binary, crate, config path, or protocol name.
+- **Engine daemon binary:** `ctxexd` (one per user per machine, started on demand by `ctxex mcp`).
+- **Config & runtime paths:**
+  - Config file: `~/.config/ctxex/config.yaml` (override via `--config` or `CTXEX_CONFIG`).
+  - Extra ignore file: `.ctxexignore`.
+  - Unix socket (when `daemon.socket: auto`): `$XDG_RUNTIME_DIR/ctxex-$UID/ctxexd.sock` (or `$TMPDIR/ctxex-$UID/ctxexd.sock`) with start lock `ctxexd.lock` adjacent to it.
+- **Bridge ↔ Daemon control RPCs:** `ctxex/hello`, `ctxex/status`, `ctxex/shutdown`.
+- **Decision model:** `Cloudflare/clef-flash` (9B, prefill-only decision model behind `DecisionModelPort`). `clef-flash` refers strictly to the upstream model weights name in config (`model.model: clef-flash:9b-mlx-bf16`), not the CLI or engine.
+
+Full architecture specification: `docs/architecture.md`.
+
+## 2. Workspace Layout
+
+| Crate | Binary / Role | Responsibilities |
+|---|---|---|
+| `crates/ctxex-core` | library | `Block` & `symbol_id` grammar, LF/indent-normalised `block_hash`, YAML `Config`, `workspaces.allow` + `realpath` confinement (`CtxexError`), default secret/generated exclusions, JSON-RPC 2.0 & MCP tool schemas, observability `Metrics`. |
+| `crates/ctxex-index` | library | Tree-sitter parsers (`CodeParser` plug-ins: Rust, TypeScript/TSX, JavaScript, Python, Go, Java), non-code chunkers (`NonCodeChunker` plug-ins: Markdown, YAML/JSON/TOML, SQL, Dockerfile, overlapping line windows), content-addressed `IndexStore`, **BM25S** eager CSC sparse lexical index (base + worktree delta + tombstones), `CodeGraph` (imports, calls, `interface → impls`, DI bindings, hub centrality), Git co-change & rename miner, debounced per-worktree `notify` file watcher. |
+| `crates/ctxex-engine` | library | `QueryNormalizer`, `CandidateRetriever` (pluggable `RetrieverSignal`s + weighted RRF + soft scope boosts + exact-symbol pinning + body-match bypass), `DecisionModelPort` (Ollama `/v1/systemone`, SGLang, vLLM, `MockDecisionModel`), `RelevanceEngine` (coarse-to-fine scoring, 64-question cap, `[B00]…[/B00]` delimiters, keyword-centred windows, two-`noul` fallback, one-shot query widening, `low_confidence_hint`), `ContextAssembler` (related defs, non-destructive DI groups, conservative budget packing, exact disk reads), `SymbolResolver`, and `EngineService` (deadline-aware machine-wide model queue, degraded fallback, shared result cache, session & worktree lifecycle). |
+| `crates/ctxex-daemon` | `ctxexd` | Unix domain socket server (`0700` dir, `0600` socket, peer UID check via `peer_cred()`), `ctxex/hello` / `ctxex/status` / `ctxex/shutdown`, full MCP JSON-RPC 2.0 server (`initialize`, `ping`, `tools/list`, `tools/call`), idle worktree eviction and idle daemon exit. |
+| `crates/ctxex-cli` | `ctxex` | Stateless `ctxex mcp` stdio ↔ Unix-socket bridge (exclusive start lock `fs2::FileExt`, double-check connect, detached `ctxexd` spawn, protocol version handshake, graceful upgrade restart, single crash retry, `ENGINE_UNAVAILABLE` fallback), plus `status`, `shutdown`, `config-init`. |
+
+## 3. Core Design Invariants
+
+Preserve these invariants when making changes:
+
+1. **Zero hallucinated content:** Every byte of returned code is read directly from disk in `ContextAssembler` / `SymbolResolver`. The decision model only outputs option probabilities.
+2. **BM25S eager sparse lexical search (`crates/ctxex-index/src/lexical.rs`):**
+   - Uses BM25S (Lù 2024): field-weighted (`name > signature > doc > body`) BM25S scores (default `Bm25sMethod::Lucene`) are eagerly precomputed at index build/delta-update time (`LexicalIndex::compile()`) into a CSC sparse matrix (`vocab`, `indptr`, `indices`, `scores`, `body_scores`).
+   - Query time (`search_layered`) does zero `ln` or division — only contiguous sparse slice gather + sum across base and delta while respecting `tombstones`, followed by `select_nth_unstable_by` top-k.
+   - Always call `compile()` after mutating a `LexicalIndex` before publishing it into `WorktreeState`.
+3. **Read-only & strictly confined:**
+   - Never mutate workspace files.
+   - Every `workspace_root` must pass `validate_workspace_root` against `workspaces.allow`.
+   - Every file read must pass `resolve_confined_path` (`canonicalize` / `realpath`).
+   - Secrets (`.env*`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `*.keystore`, `**/secrets/**`, `**/credentials*`), generated/vendored dirs, binary files, and oversized files are excluded at index time and must remain invisible to every tool.
+4. **Always answers within deadline:** Model unavailability, loading, queue saturation, or timeout never fail an `explore_codebase` call — they return a degraded retrieval-only response with `degraded: true` and `degraded_reason`.
+5. **Non-destructive DI disambiguation:** When a `full` block calls an interface with multiple implementations and static wiring does not uniquely resolve it, return **all** implementations as `skeleton` with `ambiguous_di: true` and a shared `di_group`.
+6. **64-question model limit:** Both coarse and fine passes must enforce `<= 64` questions per model call (`<= 32` blocks when falling back to two-`noul` questions).
+7. **Socket & process isolation:** `ctxexd` never listens on TCP; socket dir is `0700`, socket file is `0600`, and every connection verifies `peer_cred().uid() == geteuid()`.
+
+## 4. Extension Points
+
+- **Add a language:** Implement `CodeParser` in `crates/ctxex-index/src/parsers/` and register it in `ParserRegistry::new()`.
+- **Add a non-code format:** Implement `NonCodeChunker` in `crates/ctxex-index/src/chunkers/` and register it in `ChunkerRegistry::new()` (before `FallbackWindowChunker`).
+- **Add a retrieval signal:** Implement `RetrieverSignal` in `crates/ctxex-engine/src/retriever.rs` and register via `CandidateRetriever::register_signal()`.
+- **Add a decision model runtime:** Implement `DecisionModelPort` in `crates/ctxex-engine/src/model_port.rs` and wire it in `build_model_adapter()`.
+
+## 5. Build, Test & Verification
+
+```bash
+# Build all crates and binaries (ctxex, ctxexd)
+cargo build --workspace
+
+# Run all unit and end-to-end tests
+cargo test --workspace
+
+# Run specific E2E test suites
+cargo test -p ctxex-engine --test engine_e2e
+cargo test -p ctxex-daemon --test daemon_mcp_e2e
+```
+
+After changing CLI/daemon protocol or MCP schemas, also verify the compiled `target/debug/ctxex mcp` binary against `target/debug/ctxexd` end-to-end over stdio.
