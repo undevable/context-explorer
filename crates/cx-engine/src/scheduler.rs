@@ -6,11 +6,11 @@ use crate::relevance::{RelevanceEngine, ScoreRequest, ScoringThresholds};
 use crate::resolver::SymbolResolver;
 use crate::retriever::{CandidateRetriever, MAX_CANDIDATES};
 use cx_core::config::Config;
-use cx_core::metrics::Metrics;
+use cx_core::metrics::{ExploreMetricSample, Metrics};
 use cx_core::security::{validate_workspace_root, CxError};
 use cx_core::types::{
     DegradedReason, DirectorySummary, ExploreCodebaseInput, ExploreCodebaseOutput, ExploreStats,
-    IndexState, ResolveSymbolInput, ResolveSymbolOutput, WorkspaceOverviewInput,
+    IndexState, Level, ResolveSymbolInput, ResolveSymbolOutput, WorkspaceOverviewInput,
     WorkspaceOverviewOutput,
 };
 use cx_index::indexer::WorkspaceIndexer;
@@ -39,6 +39,7 @@ impl Drop for QueueGuard {
 
 struct CachedExplore {
     output: ExploreCodebaseOutput,
+    baseline_file_tokens: usize,
     inserted_at: Instant,
 }
 
@@ -212,18 +213,33 @@ impl EngineService {
         }
 
         // Shared result cache check (§6.2, §11.2).
+        let ws_name = canonical_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("workspace")
+            .to_string();
         let cache_key = compute_cache_key(&canonical_root, &snapshot.index_version, &input);
         if let Some(entry) = self.result_cache.get(&cache_key) {
             if entry.inserted_at.elapsed() <= CACHE_TTL {
                 let mut cached = entry.output.clone();
+                let baseline_tokens = entry.baseline_file_tokens;
                 cached.stats.latency_ms = started.elapsed().as_millis() as u64;
-                self.metrics.record_explore(
-                    cached.stats.latency_ms,
-                    cached.stats.degraded_reason,
-                    cached.stats.widened_query,
-                    cached.stats.budget_exhausted,
-                    true,
-                );
+                let (full_blocks, skeleton_blocks) = count_block_levels(&cached.blocks);
+                self.metrics.record_explore(ExploreMetricSample {
+                    workspace: ws_name,
+                    intent: input.intent.clone(),
+                    latency_ms: cached.stats.latency_ms,
+                    degraded_reason: cached.stats.degraded_reason,
+                    widened: cached.stats.widened_query,
+                    budget_exhausted: cached.stats.budget_exhausted,
+                    cache_hit: true,
+                    returned_tokens: cached.stats.estimated_tokens,
+                    baseline_tokens,
+                    full_blocks,
+                    skeleton_blocks,
+                    max_p_full: cached.stats.max_p_full,
+                    low_confidence: cached.low_confidence_hint.is_some(),
+                });
                 return Ok(cached);
             }
             drop(entry);
@@ -237,12 +253,13 @@ impl EngineService {
             .retrieve(&normalized, input.task_type, &snapshot, MAX_CANDIDATES);
         let pinned_count = candidates.iter().filter(|c| c.pinned).count();
 
-        // Lazily start LSP for the primary candidate's language without blocking.
+        // Lazily start LSP for the top code candidate's language without blocking.
         if self.config.lsp.enabled {
-            if let Some(top) = candidates.first() {
-                if let Some(lang) = language_for_path(&top.block.file_path) {
-                    self.lsp.ensure_started(&canonical_root, lang);
-                }
+            if let Some(lang) = candidates
+                .iter()
+                .find_map(|c| language_for_path(&c.block.file_path))
+            {
+                self.lsp.ensure_started(&canonical_root, lang);
             }
         }
 
@@ -355,18 +372,28 @@ impl EngineService {
                 cache_key,
                 CachedExplore {
                     output: output.clone(),
+                    baseline_file_tokens: assembly.baseline_file_tokens,
                     inserted_at: Instant::now(),
                 },
             );
         }
 
-        self.metrics.record_explore(
+        let (full_blocks, skeleton_blocks) = count_block_levels(&output.blocks);
+        self.metrics.record_explore(ExploreMetricSample {
+            workspace: ws_name,
+            intent: input.intent,
             latency_ms,
             degraded_reason,
-            outcome.widened_query,
-            assembly.budget_exhausted,
-            false,
-        );
+            widened: outcome.widened_query,
+            budget_exhausted: assembly.budget_exhausted,
+            cache_hit: false,
+            returned_tokens: assembly.estimated_tokens,
+            baseline_tokens: assembly.baseline_file_tokens,
+            full_blocks,
+            skeleton_blocks,
+            max_p_full: outcome.max_p_full,
+            low_confidence: output.low_confidence_hint.is_some(),
+        });
 
         info!(
             workspace = %canonical_root.display(),
@@ -497,6 +524,18 @@ impl EngineService {
             directories,
         })
     }
+}
+
+fn count_block_levels(blocks: &[cx_core::types::OutputBlock]) -> (usize, usize) {
+    let mut full = 0usize;
+    let mut skel = 0usize;
+    for b in blocks {
+        match b.level {
+            Level::Full => full += 1,
+            Level::Skeleton => skel += 1,
+        }
+    }
+    (full, skel)
 }
 
 fn directory_bucket(rel_path: &str, max_depth: usize) -> String {

@@ -141,3 +141,22 @@ fn cx_mcp_auto_spawns_cxd_and_serves_tools_call_then_shuts_down() {
         .unwrap();
     assert!(sd_status.success());
 }
+
+#[test]
+fn cx_top_once_renders_cleanly_when_offline() {
+    let cx_bin = PathBuf::from(env!("CARGO_BIN_EXE_cx"));
+    let tmp = TempDir::new().unwrap();
+    let sock_path = tmp.path().join("sock").join("missing.sock");
+
+    let out = Command::new(&cx_bin)
+        .arg("--socket")
+        .arg(&sock_path)
+        .arg("top")
+        .arg("--once")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("OFFLINE"));
+    assert!(stdout.contains("Overall Quality Score"));
+}

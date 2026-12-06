@@ -13,6 +13,7 @@ const PER_BLOCK_METADATA_TOKENS: usize = 55;
 pub struct AssemblyResult {
     pub blocks: Vec<OutputBlock>,
     pub estimated_tokens: usize,
+    pub baseline_file_tokens: usize,
     pub budget_exhausted: bool,
 }
 
@@ -248,9 +249,21 @@ impl ContextAssembler {
             .collect();
         packer.promote_skeletons_within_budget(&block_by_sym);
 
+        let unique_files: HashSet<&str> = packer
+            .output_blocks
+            .iter()
+            .map(|b| b.file_path.as_str())
+            .collect();
+        let baseline_file_tokens: usize = unique_files
+            .into_iter()
+            .filter_map(|fp| packer.file_cache.get(fp).and_then(|e| e.as_ref()))
+            .map(|(_, text)| estimate_tokens(text))
+            .sum();
+
         AssemblyResult {
             blocks: packer.output_blocks,
             estimated_tokens: packer.used_tokens,
+            baseline_file_tokens,
             budget_exhausted: packer.budget_exhausted,
         }
     }

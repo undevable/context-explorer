@@ -1,4 +1,5 @@
 mod bridge;
+mod tui;
 
 use clap::{Parser, Subcommand};
 use cx_core::config::Config;
@@ -33,6 +34,16 @@ enum Commands {
     },
     /// Show status and metrics of the running `cxd` daemon.
     Status,
+    /// Live TUI dashboard polling `cxd` every 1s (press `q` or `Esc` to exit).
+    #[command(alias = "watch")]
+    Top {
+        /// Polling interval in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        interval_ms: u64,
+        /// Render a single snapshot to stdout and exit.
+        #[arg(long)]
+        once: bool,
+    },
     /// Request graceful shutdown of the running `cxd` daemon.
     Shutdown,
     /// Write a default YAML configuration file to `~/.config/cx/config.yaml` (or `--output`).
@@ -78,6 +89,10 @@ async fn main() -> anyhow::Result<()> {
             let sock = cfg.resolved_socket_path();
             let val = bridge::send_control_rpc(&sock, "cx/status").await?;
             println!("{}", serde_json::to_string_pretty(&val)?);
+        }
+        Commands::Top { interval_ms, once } => {
+            let sock = cfg.resolved_socket_path();
+            tui::run_top(&sock, interval_ms.max(200), once).await?;
         }
         Commands::Shutdown => {
             let sock = cfg.resolved_socket_path();
