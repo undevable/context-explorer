@@ -44,7 +44,14 @@ impl Metrics {
         g.snapshot.explore_requests += 1;
         if let Some(reason) = degraded_reason {
             g.snapshot.explore_degraded += 1;
-            let key = format!("{reason:?}").to_lowercase();
+            let key = match reason {
+                DegradedReason::ModelUnavailable => "model_unavailable",
+                DegradedReason::ModelLoading => "model_loading",
+                DegradedReason::QueueTimeout => "queue_timeout",
+                DegradedReason::Deadline => "deadline",
+                DegradedReason::IndexWarming => "index_warming",
+            }
+            .to_string();
             *g.snapshot.degraded_by_reason.entry(key).or_insert(0) += 1;
         }
         if widened {

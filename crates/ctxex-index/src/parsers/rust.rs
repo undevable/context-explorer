@@ -127,15 +127,15 @@ fn walk_rust(
             }
 
             let impl_targets = trait_text.into_iter().collect::<Vec<_>>();
-            // Also record impl block itself for trait->impl graph resolution.
+            // Also record impl block itself for trait->impl graph resolution without colliding with `struct`/`enum`.
             if !impl_targets.is_empty() {
                 push_block(
                     node,
                     rel_path,
                     source,
                     file_hash,
-                    &scope[..scope.len().saturating_sub(pushed)],
-                    &type_text,
+                    scope,
+                    "impl",
                     BlockKind::Impl,
                     impl_targets,
                     out,

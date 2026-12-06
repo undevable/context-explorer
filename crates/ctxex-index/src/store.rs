@@ -25,8 +25,8 @@ pub struct WorktreeSnapshot {
     pub workspace_root: PathBuf,
     pub index_version: String,
     pub index_state: IndexState,
-    pub blocks: HashMap<String, Block>,
-    pub file_to_symbols: HashMap<String, Vec<String>>,
+    pub blocks: Arc<HashMap<String, Block>>,
+    pub file_to_symbols: Arc<HashMap<String, Vec<String>>>,
     pub base_lexical: Arc<LexicalIndex>,
     pub delta_lexical: Arc<LexicalIndex>,
     pub tombstones: Arc<HashSet<String>>,
@@ -64,16 +64,16 @@ pub struct WorktreeState {
     /// relative_path -> imports
     pub file_imports: HashMap<String, Vec<String>>,
     /// active symbol_id -> Block
-    pub blocks: HashMap<String, Block>,
+    pub blocks: Arc<HashMap<String, Block>>,
     /// relative_path -> symbol_ids currently belonging to that file
-    pub file_to_symbols: HashMap<String, Vec<String>>,
+    pub file_to_symbols: Arc<HashMap<String, Vec<String>>>,
     pub base_lexical: Arc<LexicalIndex>,
     pub delta_lexical: Arc<LexicalIndex>,
     pub tombstones: Arc<HashSet<String>>,
     pub graph: Arc<CodeGraph>,
     pub history: Arc<HistorySignals>,
     pub recent_edits: HashMap<String, Instant>,
-    pub last_accessed: Instant,
+    pub last_accessed: parking_lot::Mutex<Instant>,
     pub delta_file_count: usize,
 }
 
@@ -86,15 +86,15 @@ impl WorktreeState {
             index_state: IndexState::Warming,
             path_map: HashMap::new(),
             file_imports: HashMap::new(),
-            blocks: HashMap::new(),
-            file_to_symbols: HashMap::new(),
+            blocks: Arc::new(HashMap::new()),
+            file_to_symbols: Arc::new(HashMap::new()),
             base_lexical: Arc::new(LexicalIndex::new()),
             delta_lexical: Arc::new(LexicalIndex::new()),
             tombstones: Arc::new(HashSet::new()),
             graph: Arc::new(CodeGraph::default()),
             history: Arc::new(HistorySignals::default()),
             recent_edits: HashMap::new(),
-            last_accessed: Instant::now(),
+            last_accessed: parking_lot::Mutex::new(Instant::now()),
             delta_file_count: 0,
         }
     }
@@ -103,13 +103,13 @@ impl WorktreeState {
         format!("base:{}+delta:{}", self.base_commit, self.delta_version)
     }
 
-    pub fn snapshot(&mut self) -> WorktreeSnapshot {
-        self.last_accessed = Instant::now();
-        let cutoff = Instant::now() - Duration::from_secs(30 * 60);
+    pub fn snapshot(&self) -> WorktreeSnapshot {
+        *self.last_accessed.lock() = Instant::now();
+        let cutoff = Instant::now().checked_sub(Duration::from_secs(30 * 60));
         let recent_edits: HashSet<String> = self
             .recent_edits
             .iter()
-            .filter(|(_, ts)| **ts >= cutoff)
+            .filter(|(_, ts)| cutoff.map(|c| **ts >= c).unwrap_or(true))
             .map(|(p, _)| p.clone())
             .collect();
 
@@ -117,8 +117,8 @@ impl WorktreeState {
             workspace_root: self.workspace_root.clone(),
             index_version: self.index_version(),
             index_state: self.index_state,
-            blocks: self.blocks.clone(),
-            file_to_symbols: self.file_to_symbols.clone(),
+            blocks: Arc::clone(&self.blocks),
+            file_to_symbols: Arc::clone(&self.file_to_symbols),
             base_lexical: Arc::clone(&self.base_lexical),
             delta_lexical: Arc::clone(&self.delta_lexical),
             tombstones: Arc::clone(&self.tombstones),
@@ -169,8 +169,8 @@ impl WorktreeState {
         self.delta_file_count = 0;
         self.path_map = path_map;
         self.file_imports = file_imports;
-        self.blocks = blocks;
-        self.file_to_symbols = file_to_symbols;
+        self.blocks = Arc::new(blocks);
+        self.file_to_symbols = Arc::new(file_to_symbols);
         self.base_lexical = Arc::new(base_lex);
         self.delta_lexical = Arc::new(LexicalIndex::new());
         self.tombstones = Arc::new(HashSet::new());
@@ -183,11 +183,13 @@ impl WorktreeState {
     pub fn upsert_file_delta(&mut self, rel_path: &str, fhash: String, parsed: Arc<ParsedFile>) {
         let mut delta_lex = (*self.delta_lexical).clone();
         let mut tombstones = (*self.tombstones).clone();
+        let blocks = Arc::make_mut(&mut self.blocks);
+        let file_to_symbols = Arc::make_mut(&mut self.file_to_symbols);
 
         // Tombstone previous blocks from this file.
-        if let Some(old_syms) = self.file_to_symbols.remove(rel_path) {
+        if let Some(old_syms) = file_to_symbols.remove(rel_path) {
             for sym in old_syms {
-                self.blocks.remove(&sym);
+                blocks.remove(&sym);
                 delta_lex.remove(&sym);
                 tombstones.insert(sym);
             }
@@ -198,14 +200,14 @@ impl WorktreeState {
             tombstones.remove(&b.symbol_id);
             delta_lex.upsert(b);
             new_syms.push(b.symbol_id.clone());
-            self.blocks.insert(b.symbol_id.clone(), b.clone());
+            blocks.insert(b.symbol_id.clone(), b.clone());
         }
 
         self.path_map.insert(rel_path.to_string(), fhash);
         self.file_imports
             .insert(rel_path.to_string(), parsed.imports.clone());
-        self.file_to_symbols.insert(rel_path.to_string(), new_syms);
-        delta_lex.compile();
+        file_to_symbols.insert(rel_path.to_string(), new_syms);
+        delta_lex.compile_with_corpus_stats(Some(&self.base_lexical));
         self.delta_lexical = Arc::new(delta_lex);
         self.tombstones = Arc::new(tombstones);
         self.recent_edits
@@ -215,8 +217,8 @@ impl WorktreeState {
 
         // Recompute code graph incrementally.
         let all_files: HashSet<String> = self.path_map.keys().cloned().collect();
-        let graph = CodeGraph::rebuild(self.blocks.values(), &self.file_imports, &all_files);
-        for b in self.blocks.values_mut() {
+        let graph = CodeGraph::rebuild(blocks.values(), &self.file_imports, &all_files);
+        for b in blocks.values_mut() {
             if graph.hub_files.contains(&b.file_path) {
                 b.tags.insert(BlockTag::Hub);
             } else {
@@ -230,21 +232,38 @@ impl WorktreeState {
     pub fn remove_file_delta(&mut self, rel_path: &str) {
         let mut delta_lex = (*self.delta_lexical).clone();
         let mut tombstones = (*self.tombstones).clone();
+        let blocks = Arc::make_mut(&mut self.blocks);
+        let file_to_symbols = Arc::make_mut(&mut self.file_to_symbols);
 
-        if let Some(old_syms) = self.file_to_symbols.remove(rel_path) {
+        let had_entry = file_to_symbols.contains_key(rel_path) || self.path_map.contains_key(rel_path);
+        if let Some(old_syms) = file_to_symbols.remove(rel_path) {
             for sym in old_syms {
-                self.blocks.remove(&sym);
+                blocks.remove(&sym);
                 delta_lex.remove(&sym);
                 tombstones.insert(sym);
             }
         }
         self.path_map.remove(rel_path);
         self.file_imports.remove(rel_path);
-        delta_lex.compile();
+        if !had_entry {
+            return;
+        }
+        delta_lex.compile_with_corpus_stats(Some(&self.base_lexical));
         self.delta_lexical = Arc::new(delta_lex);
         self.tombstones = Arc::new(tombstones);
         self.delta_version += 1;
         self.delta_file_count += 1;
+
+        let all_files: HashSet<String> = self.path_map.keys().cloned().collect();
+        let graph = CodeGraph::rebuild(blocks.values(), &self.file_imports, &all_files);
+        for b in blocks.values_mut() {
+            if graph.hub_files.contains(&b.file_path) {
+                b.tags.insert(BlockTag::Hub);
+            } else {
+                b.tags.remove(&BlockTag::Hub);
+            }
+        }
+        self.graph = Arc::new(graph);
     }
 }
 
@@ -267,6 +286,10 @@ impl IndexStore {
     }
 
     pub fn put_blob(&self, fhash: String, parsed: Arc<ParsedFile>) {
+        const MAX_BLOBS: usize = 20_000;
+        if self.blob_store.len() >= MAX_BLOBS {
+            self.blob_store.clear();
+        }
         self.blob_store.insert(fhash, parsed);
     }
 
@@ -279,7 +302,7 @@ impl IndexStore {
 
     pub fn snapshot(&self, root: &Path) -> Option<WorktreeSnapshot> {
         let wt = self.worktrees.get(root)?;
-        let mut guard = wt.write();
+        let guard = wt.read();
         Some(guard.snapshot())
     }
 
@@ -287,8 +310,12 @@ impl IndexStore {
         self.worktrees.contains_key(root)
     }
 
-    /// Evict per-worktree state unused longer than `idle_limit` (§6.2, §10).
-    pub fn evict_idle_worktrees(&self, idle_limit: Duration, active_roots: &HashSet<PathBuf>) -> usize {
+    /// Evict per-worktree state unused longer than `idle_limit` (§6.2, §10), returning evicted roots.
+    pub fn evict_idle_worktrees(
+        &self,
+        idle_limit: Duration,
+        active_roots: &HashSet<PathBuf>,
+    ) -> Vec<PathBuf> {
         let now = Instant::now();
         let to_remove: Vec<PathBuf> = self
             .worktrees
@@ -299,7 +326,8 @@ impl IndexStore {
                     return None;
                 }
                 let st = entry.value().read();
-                if now.duration_since(st.last_accessed) >= idle_limit {
+                let last = *st.last_accessed.lock();
+                if now.duration_since(last) >= idle_limit {
                     Some(root.clone())
                 } else {
                     None
@@ -307,11 +335,10 @@ impl IndexStore {
             })
             .collect();
 
-        let count = to_remove.len();
-        for root in to_remove {
-            self.worktrees.remove(&root);
+        for root in &to_remove {
+            self.worktrees.remove(root);
         }
-        count
+        to_remove
     }
 
     pub fn worktree_count(&self) -> usize {

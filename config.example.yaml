@@ -22,7 +22,7 @@ limits:
   max_concurrent_model_requests: 1
 
 index:
-  extra_ignore_file: .ctxexignore
+  extra_ignore_file: .cxignore
   max_file_bytes: 1048576
 
 observability:

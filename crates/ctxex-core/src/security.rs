@@ -81,6 +81,9 @@ pub fn resolve_confined_path(
     canonical_root: &Path,
     relative_path: &str,
 ) -> Result<PathBuf, CtxexError> {
+    if Path::new(relative_path).is_absolute() {
+        return Err(CtxexError::PathOutsideRoot(relative_path.to_string()));
+    }
     let candidate = canonical_root.join(relative_path);
     let resolved = std::fs::canonicalize(&candidate)
         .map_err(|_| CtxexError::PathOutsideRoot(relative_path.to_string()))?;
@@ -105,7 +108,7 @@ mod tests {
             Err(CtxexError::WorkspaceNotAllowed(_))
         ));
 
-        let ok = validate_workspace_root(sub.to_str().unwrap(), &[dir.clone()]).unwrap();
+        let ok = validate_workspace_root(sub.to_str().unwrap(), std::slice::from_ref(&dir)).unwrap();
         assert_eq!(ok, std::fs::canonicalize(&sub).unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);

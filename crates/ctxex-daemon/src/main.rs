@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 
 #[derive(Debug, Parser)]
-#[command(name = "ctxexd", about = "ctxex Local Code Context Engine Daemon")]
+#[command(name = "cxd", about = "cx Local Code Context Engine Daemon")]
 struct Args {
     /// Path to YAML configuration file.
     #[arg(long)]
@@ -41,7 +41,25 @@ async fn main() -> anyhow::Result<()> {
 
     let sd_sig = Arc::clone(&shutdown);
     tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut sigterm = signal(SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = async {
+                    if let Some(ref mut s) = sigterm {
+                        s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
         sd_sig.notify_waiters();
     });
 

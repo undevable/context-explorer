@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
-/// Handshake request sent from `ctxex mcp` bridge to `ctxexd` (§9.5).
+/// Handshake request sent from `cx mcp` bridge to `cxd` (§9.5).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelloParams {
     pub protocol_version: u32,
@@ -14,7 +14,7 @@ pub struct HelloParams {
     pub pid: u32,
 }
 
-/// Handshake response from `ctxexd` (§9.5).
+/// Handshake response from `cxd` (§9.5).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelloResult {
     pub protocol_version: u32,

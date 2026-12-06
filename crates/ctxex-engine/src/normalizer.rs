@@ -97,7 +97,12 @@ impl QueryNormalizer {
         let scope_hints = input
             .scope_hints
             .iter()
-            .map(|s| s.trim().trim_start_matches("./").replace('\\', "/"))
+            .map(|s| {
+                s.trim()
+                    .replace('\\', "/")
+                    .trim_start_matches("./")
+                    .to_string()
+            })
             .filter(|s| !s.is_empty())
             .collect();
 

@@ -203,7 +203,13 @@ impl CandidateRetriever {
                         || exact_lower.contains(&b.symbol_id.to_ascii_lowercase())
                 })
                 .collect();
-            matched.sort_by(|a, b| a.symbol_id.cmp(&b.symbol_id));
+            matched.sort_by(|a, b| {
+                let sa = scores.get(&a.symbol_id).copied().unwrap_or(0.0);
+                let sb = scores.get(&b.symbol_id).copied().unwrap_or(0.0);
+                sb.partial_cmp(&sa)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.symbol_id.cmp(&b.symbol_id))
+            });
             for b in matched.into_iter().take(MAX_PINNED) {
                 pinned_ids.insert(b.symbol_id.clone());
                 *scores.entry(b.symbol_id.clone()).or_insert(0.0) += 0.25;
@@ -280,6 +286,7 @@ impl CandidateRetriever {
         candidates.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
+                .then_with(|| b.body_bypass.cmp(&a.body_bypass))
                 .then_with(|| {
                     b.rrf_score
                         .partial_cmp(&a.rrf_score)
@@ -298,13 +305,16 @@ fn fuzzy_match_signal(
     snapshot: &WorktreeSnapshot,
     limit: usize,
 ) -> Vec<String> {
-    let mut needles: Vec<String> = query
-        .exact_symbols
-        .iter()
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
+    let mut seen_needles: HashSet<String> = HashSet::new();
+    let mut needles: Vec<String> = Vec::new();
+    for s in &query.exact_symbols {
+        let low = s.to_ascii_lowercase();
+        if seen_needles.insert(low.clone()) {
+            needles.push(low);
+        }
+    }
     for t in &query.terms {
-        if t.len() >= 3 {
+        if t.len() >= 3 && seen_needles.insert(t.clone()) {
             needles.push(t.clone());
         }
     }
@@ -313,7 +323,7 @@ fn fuzzy_match_signal(
     }
 
     let mut scored: Vec<(String, f32)> = Vec::new();
-    for (id, block) in &snapshot.blocks {
+    for (id, block) in snapshot.blocks.iter() {
         if snapshot.tombstones.contains(id) {
             continue;
         }

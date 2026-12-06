@@ -23,15 +23,20 @@ impl SymbolResolver {
 
         // 1. Exact lookup (base + delta - tombstones) (§8.3).
         if let Some(block) = snapshot.block(&input.symbol_id) {
-            let (fhash, content, actual_bhash) =
+            let Some((fhash, content, actual_bhash)) =
                 read_block_from_disk(canonical_root, block, &mut file_cache)
-                    .unwrap_or_else(|| {
-                        (
-                            block.file_hash.clone(),
-                            block.body.clone(),
-                            block.block_hash.clone(),
-                        )
-                    });
+            else {
+                return ResolveSymbolOutput {
+                    status: ResolveStatus::Deleted,
+                    symbol_id: block.symbol_id.clone(),
+                    file_path: None,
+                    file_hash: None,
+                    block_hash: None,
+                    line_range: None,
+                    content: None,
+                    candidates: None,
+                };
+            };
 
             let status = match &input.block_hash {
                 Some(prev) if prev == &actual_bhash => ResolveStatus::Unchanged,
@@ -96,7 +101,7 @@ impl SymbolResolver {
 
             // (c) Repo-wide by symbol name.
             if pool.is_empty() {
-                for (id, b) in &snapshot.blocks {
+                for (id, b) in snapshot.blocks.iter() {
                     if snapshot.tombstones.contains(id) {
                         continue;
                     }
@@ -145,15 +150,20 @@ impl SymbolResolver {
 
         if clear_winner {
             let winner = ranked[0].0;
-            let (fhash, content, actual_bhash) =
+            let Some((fhash, content, actual_bhash)) =
                 read_block_from_disk(canonical_root, winner, &mut file_cache)
-                    .unwrap_or_else(|| {
-                        (
-                            winner.file_hash.clone(),
-                            winner.body.clone(),
-                            winner.block_hash.clone(),
-                        )
-                    });
+            else {
+                return ResolveSymbolOutput {
+                    status: ResolveStatus::Deleted,
+                    symbol_id: input.symbol_id.clone(),
+                    file_path: None,
+                    file_hash: None,
+                    block_hash: None,
+                    line_range: None,
+                    content: None,
+                    candidates: None,
+                };
+            };
             ResolveSymbolOutput {
                 status: ResolveStatus::Moved,
                 symbol_id: winner.symbol_id.clone(),

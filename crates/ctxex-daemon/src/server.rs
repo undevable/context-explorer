@@ -14,7 +14,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
-/// Run `ctxexd` bound to `socket_path` until shutdown or idle exit (§8.5, §11.1).
+/// Run `cxd` bound to `socket_path` until shutdown or idle exit (§8.5, §11.1).
 pub async fn run_daemon(
     service: Arc<EngineService>,
     socket_path: PathBuf,
@@ -22,13 +22,19 @@ pub async fn run_daemon(
 ) -> anyhow::Result<()> {
     prepare_socket_dir(&socket_path)?;
     if socket_path.exists() {
+        if UnixStream::connect(&socket_path).await.is_ok() {
+            anyhow::bail!(
+                "another cxd instance is already listening on {}",
+                socket_path.display()
+            );
+        }
         let _ = std::fs::remove_file(&socket_path);
     }
 
     let listener = UnixListener::bind(&socket_path)?;
     std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))?;
 
-    info!(socket = %socket_path.display(), "ctxexd listening");
+    info!(socket = %socket_path.display(), "cxd listening");
 
     // Background housekeeping: evict idle worktrees and exit on daemon idle timeout (§6.2, §10).
     let house_service = Arc::clone(&service);
@@ -50,13 +56,15 @@ pub async fn run_daemon(
     });
 
     let my_uid = unsafe { libc::geteuid() };
+    let mut active_conns: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
 
     loop {
         tokio::select! {
             _ = shutdown_notify.notified() => {
-                info!("shutdown signal received; stopping accept loop");
+                info!("shutdown signal received; draining active connections");
                 break;
             }
+            Some(_) = active_conns.join_next(), if !active_conns.is_empty() => {}
             accept_res = listener.accept() => {
                 match accept_res {
                     Ok((stream, _addr)) => {
@@ -75,7 +83,7 @@ pub async fn run_daemon(
 
                         let svc = Arc::clone(&service);
                         let sd = Arc::clone(&shutdown_notify);
-                        tokio::spawn(async move {
+                        active_conns.spawn(async move {
                             if let Err(e) = handle_connection(stream, svc, sd).await {
                                 warn!(error = %e, "connection closed with error");
                             }
@@ -92,13 +100,31 @@ pub async fn run_daemon(
 
     house_task.abort();
     let _ = std::fs::remove_file(&socket_path);
+    let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !active_conns.is_empty() {
+        match tokio::time::timeout_at(drain_deadline, active_conns.join_next()).await {
+            Ok(Some(_)) => {}
+            _ => {
+                active_conns.abort_all();
+                break;
+            }
+        }
+    }
     Ok(())
 }
 
 fn prepare_socket_dir(socket_path: &Path) -> anyhow::Result<()> {
     if let Some(parent) = socket_path.parent() {
+        let existed = parent.exists();
         std::fs::create_dir_all(parent)?;
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        let is_dedicated = parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.starts_with("cx-") || n == "sock")
+            .unwrap_or(false);
+        if !existed || is_dedicated {
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        }
     }
     Ok(())
 }
@@ -147,9 +173,12 @@ async fn handle_connection(
         };
 
         let resp = match req.method.as_str() {
-            "ctxex/hello" => {
+            "cx/hello" => {
                 match serde_json::from_value::<HelloParams>(req.params) {
                     Ok(hello) => {
+                        if let Some(old_sid) = session_id.take() {
+                            service.unregister_session(&old_sid);
+                        }
                         let sid = service.register_session(hello.client_name, hello.pid);
                         session_id = Some(sid.clone());
                         let result = HelloResult {
@@ -162,13 +191,13 @@ async fn handle_connection(
                     Err(e) => JsonRpcResponse::err(id, -32602, format!("invalid hello: {e}"), None),
                 }
             }
-            "ctxex/shutdown" => {
+            "cx/shutdown" => {
                 shutdown_notify.notify_waiters();
                 let resp = JsonRpcResponse::ok(id, json!({ "shutting_down": true }));
                 write_json_line(&mut write_half, &resp).await?;
                 break;
             }
-            "ctxex/status" => {
+            "cx/status" => {
                 let status = json!({
                     "protocol_version": PROTOCOL_VERSION,
                     "daemon_version": env!("CARGO_PKG_VERSION"),
@@ -186,7 +215,7 @@ async fn handle_connection(
                         "tools": {}
                     },
                     "serverInfo": {
-                        "name": "ctxexd",
+                        "name": "cxd",
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }),

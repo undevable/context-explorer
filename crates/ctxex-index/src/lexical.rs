@@ -197,6 +197,12 @@ impl LexicalIndex {
 
     /// Eagerly precompute the BM25S CSC sparse score matrix over all documents in this index.
     pub fn compile(&mut self) {
+        self.compile_with_corpus_stats(None);
+    }
+
+    /// Compile BM25S CSC matrix, optionally borrowing corpus-level `N`, `avg_dl`, and `df`
+    /// from `base` so delta documents do not suffer an IDF penalty against a large base index.
+    pub fn compile_with_corpus_stats(&mut self, base: Option<&LexicalIndex>) {
         if !self.dirty {
             return;
         }
@@ -217,12 +223,23 @@ impl LexicalIndex {
         let mut doc_symbols: Vec<String> = self.docs.keys().cloned().collect();
         doc_symbols.sort();
 
-        let total_len: usize = doc_symbols
+        let delta_total_len: usize = doc_symbols
             .iter()
             .map(|s| self.docs[s].total_len)
             .sum();
-        let avg_dl = (total_len as f32 / n_docs as f32).max(1.0);
-        let n_f = n_docs as f32;
+
+        let (n_f, avg_dl) = match base {
+            Some(b) if !b.docs.is_empty() => {
+                let b_len: usize = b.docs.values().map(|d| d.total_len).sum();
+                let total_docs = b.docs.len() + n_docs;
+                let avg = ((b_len + delta_total_len) as f32 / total_docs as f32).max(1.0);
+                (total_docs as f32, avg)
+            }
+            _ => (
+                n_docs as f32,
+                (delta_total_len as f32 / n_docs as f32).max(1.0),
+            ),
+        };
 
         // Collect postings per term: term -> Vec<(doc_idx, weighted_tf, body_only_tf)>
         let mut columns: HashMap<String, Vec<(u32, f32, f32)>> = HashMap::new();
@@ -264,7 +281,11 @@ impl LexicalIndex {
 
         indptr.push(0);
         for (term, entries) in columns {
-            let df = entries.len() as f32;
+            let base_df = base
+                .and_then(|b| b.compiled.vocab.get(&term).copied())
+                .map(|col| (b_indptr_len(base.unwrap(), col)) as f32)
+                .unwrap_or(0.0);
+            let df = (entries.len() as f32 + base_df).clamp(1.0, n_f);
             let idf = self.idf_component(n_f, df);
             let col_idx = vocab.len();
             vocab.insert(term, col_idx);
@@ -363,6 +384,11 @@ impl LexicalIndex {
         hits.sort_by(cmp);
         hits
     }
+}
+
+#[inline]
+fn b_indptr_len(base: &LexicalIndex, col: usize) -> usize {
+    base.compiled.indptr[col + 1] - base.compiled.indptr[col]
 }
 
 #[inline]
@@ -466,5 +492,44 @@ mod tests {
         );
         assert_eq!(hits2.len(), 1);
         assert_eq!(hits2[0].symbol_id, "b::handle");
+    }
+
+    #[test]
+    fn delta_idf_stays_comparable_to_large_base() {
+        let mut base = LexicalIndex::new();
+        for i in 0..100 {
+            base.upsert(&make_block(
+                &format!("mod{i}::fn_{i}"),
+                &format!("fn_{i}"),
+                "fn helper() { do_work(); }",
+            ));
+        }
+        base.upsert(&make_block(
+            "auth::old_verify",
+            "old_verify",
+            "fn old_verify() { check_signature(); }",
+        ));
+        base.compile();
+
+        let mut delta = LexicalIndex::new();
+        delta.upsert(&make_block(
+            "auth::new_verify",
+            "new_verify",
+            "fn new_verify() { check_signature(); }",
+        ));
+        delta.compile_with_corpus_stats(Some(&base));
+
+        let mut tombs = HashSet::new();
+        tombs.insert("auth::old_verify".to_string());
+        let hits = LexicalIndex::search_layered(
+            &base,
+            &delta,
+            &tombs,
+            &["check".into(), "signature".into()],
+            5,
+        );
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].symbol_id, "auth::new_verify");
+        assert!(hits[0].total_score > 1.0);
     }
 }

@@ -1,18 +1,18 @@
-# AGENTS.md — `context-explorer` (`ctxex`)
+# AGENTS.md - `context-explorer` (`cx`)
 
 Guide for coding agents and contributors working in this repository.
 
 ## 1. Overview & Naming
 
-`context-explorer` is a local code context engine for coding agents (Claude Code, Zed, `dsh`, …). It answers *"Given this task, which code in this workspace matters, and how much of it do I need to see?"* in a single MCP call, returning exact code blocks read from disk as `full` or `skeleton` within a caller-supplied `token_budget`.
+`context-explorer` is a local code context engine for coding agents (Claude Code, Zed, `dsh`, ...). It answers *"Given this task, which code in this workspace matters, and how much of it do I need to see?"* in a single MCP call, returning exact code blocks read from disk as `full` or `skeleton` within a caller-supplied `token_budget`.
 
-- **CLI / MCP bridge binary:** `ctxex` (`ctxex mcp`, `ctxex status`, `ctxex shutdown`, `ctxex config-init`). Do **not** use `clef-flash` as a CLI, binary, crate, config path, or protocol name.
-- **Engine daemon binary:** `ctxexd` (one per user per machine, started on demand by `ctxex mcp`).
+- **CLI / MCP bridge binary:** `cx` (`cx mcp`, `cx status`, `cx shutdown`, `cx config-init`). Do **not** use `clef-flash` or `ctxex` as a CLI, binary, config path, or protocol name.
+- **Engine daemon binary:** `cxd` (one per user per machine, started on demand by `cx mcp`).
 - **Config & runtime paths:**
-  - Config file: `~/.config/ctxex/config.yaml` (override via `--config` or `CTXEX_CONFIG`).
-  - Extra ignore file: `.ctxexignore`.
-  - Unix socket (when `daemon.socket: auto`): `$XDG_RUNTIME_DIR/ctxex-$UID/ctxexd.sock` (or `$TMPDIR/ctxex-$UID/ctxexd.sock`) with start lock `ctxexd.lock` adjacent to it.
-- **Bridge ↔ Daemon control RPCs:** `ctxex/hello`, `ctxex/status`, `ctxex/shutdown`.
+  - Config file: `~/.config/cx/config.yaml` (override via `--config` or `CX_CONFIG`).
+  - Extra ignore file: `.cxignore`.
+  - Unix socket (when `daemon.socket: auto`): `$XDG_RUNTIME_DIR/cx-$UID/cxd.sock` (or `$TMPDIR/cx-$UID/cxd.sock`) with start lock `cxd.lock` adjacent to it.
+- **Bridge <-> Daemon control RPCs:** `cx/hello`, `cx/status`, `cx/shutdown`.
 - **Decision model:** `Cloudflare/clef-flash` (9B, prefill-only decision model behind `DecisionModelPort`). `clef-flash` refers strictly to the upstream model weights name in config (`model.model: clef-flash:9b-mlx-bf16`), not the CLI or engine.
 
 Full architecture specification: `docs/architecture.md`.
@@ -24,8 +24,8 @@ Full architecture specification: `docs/architecture.md`.
 | `crates/ctxex-core` | library | `Block` & `symbol_id` grammar, LF/indent-normalised `block_hash`, YAML `Config`, `workspaces.allow` + `realpath` confinement (`CtxexError`), default secret/generated exclusions, JSON-RPC 2.0 & MCP tool schemas, observability `Metrics`. |
 | `crates/ctxex-index` | library | Tree-sitter parsers (`CodeParser` plug-ins: Rust, TypeScript/TSX, JavaScript, Python, Go, Java), non-code chunkers (`NonCodeChunker` plug-ins: Markdown, YAML/JSON/TOML, SQL, Dockerfile, overlapping line windows), content-addressed `IndexStore`, **BM25S** eager CSC sparse lexical index (base + worktree delta + tombstones), `CodeGraph` (imports, calls, `interface → impls`, DI bindings, hub centrality), Git co-change & rename miner, debounced per-worktree `notify` file watcher. |
 | `crates/ctxex-engine` | library | `QueryNormalizer`, `CandidateRetriever` (pluggable `RetrieverSignal`s + weighted RRF + soft scope boosts + exact-symbol pinning + body-match bypass), `DecisionModelPort` (Ollama `/v1/systemone`, SGLang, vLLM, `MockDecisionModel`), `RelevanceEngine` (coarse-to-fine scoring, 64-question cap, `[B00]…[/B00]` delimiters, keyword-centred windows, two-`noul` fallback, one-shot query widening, `low_confidence_hint`), `ContextAssembler` (related defs, non-destructive DI groups, conservative budget packing, exact disk reads), `SymbolResolver`, and `EngineService` (deadline-aware machine-wide model queue, degraded fallback, shared result cache, session & worktree lifecycle). |
-| `crates/ctxex-daemon` | `ctxexd` | Unix domain socket server (`0700` dir, `0600` socket, peer UID check via `peer_cred()`), `ctxex/hello` / `ctxex/status` / `ctxex/shutdown`, full MCP JSON-RPC 2.0 server (`initialize`, `ping`, `tools/list`, `tools/call`), idle worktree eviction and idle daemon exit. |
-| `crates/ctxex-cli` | `ctxex` | Stateless `ctxex mcp` stdio ↔ Unix-socket bridge (exclusive start lock `fs2::FileExt`, double-check connect, detached `ctxexd` spawn, protocol version handshake, graceful upgrade restart, single crash retry, `ENGINE_UNAVAILABLE` fallback), plus `status`, `shutdown`, `config-init`. |
+| `crates/ctxex-daemon` | `cxd` | Unix domain socket server (`0700` dir, `0600` socket, peer UID check via `peer_cred()`), `cx/hello` / `cx/status` / `cx/shutdown`, full MCP JSON-RPC 2.0 server (`initialize`, `ping`, `tools/list`, `tools/call`), idle worktree eviction and idle daemon exit. |
+| `crates/ctxex-cli` | `cx` | Stateless `cx mcp` stdio <-> Unix-socket bridge (exclusive start lock `fs2::FileExt`, double-check connect, detached `cxd` spawn, protocol version handshake, graceful upgrade restart, single crash retry, `ENGINE_UNAVAILABLE` fallback), plus `status`, `shutdown`, `config-init`. |
 
 ## 3. Core Design Invariants
 
@@ -44,7 +44,7 @@ Preserve these invariants when making changes:
 4. **Always answers within deadline:** Model unavailability, loading, queue saturation, or timeout never fail an `explore_codebase` call — they return a degraded retrieval-only response with `degraded: true` and `degraded_reason`.
 5. **Non-destructive DI disambiguation:** When a `full` block calls an interface with multiple implementations and static wiring does not uniquely resolve it, return **all** implementations as `skeleton` with `ambiguous_di: true` and a shared `di_group`.
 6. **64-question model limit:** Both coarse and fine passes must enforce `<= 64` questions per model call (`<= 32` blocks when falling back to two-`noul` questions).
-7. **Socket & process isolation:** `ctxexd` never listens on TCP; socket dir is `0700`, socket file is `0600`, and every connection verifies `peer_cred().uid() == geteuid()`.
+7. **Socket & process isolation:** `cxd` never listens on TCP; socket dir is `0700`, socket file is `0600`, and every connection verifies `peer_cred().uid() == geteuid()`.
 
 ## 4. Extension Points
 
@@ -56,7 +56,7 @@ Preserve these invariants when making changes:
 ## 5. Build, Test & Verification
 
 ```bash
-# Build all crates and binaries (ctxex, ctxexd)
+# Build all crates and binaries (cx, cxd)
 cargo build --workspace
 
 # Run all unit and end-to-end tests
@@ -65,6 +65,7 @@ cargo test --workspace
 # Run specific E2E test suites
 cargo test -p ctxex-engine --test engine_e2e
 cargo test -p ctxex-daemon --test daemon_mcp_e2e
+cargo test -p ctxex-cli --test cli_bridge_e2e
 ```
 
-After changing CLI/daemon protocol or MCP schemas, also verify the compiled `target/debug/ctxex mcp` binary against `target/debug/ctxexd` end-to-end over stdio.
+After changing CLI/daemon protocol or MCP schemas, also verify the compiled `target/debug/cx mcp` binary against `target/debug/cxd` end-to-end over stdio.

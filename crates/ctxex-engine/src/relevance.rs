@@ -1,6 +1,7 @@
 use crate::model_port::{DecisionModelPort, ModelError, Question};
 use crate::normalizer::NormalizedQuery;
 use crate::retriever::{Candidate, CandidateRetriever};
+use ctxex_core::hash::estimate_tokens;
 use ctxex_core::types::{Block, Level, LowConfidenceHint, Reason, TaskType};
 use ctxex_index::store::WorktreeSnapshot;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -49,6 +50,17 @@ pub struct RelevanceOutcome {
     pub low_confidence_hint: Option<LowConfidenceHint>,
 }
 
+pub struct ScoreRequest<'a> {
+    pub model: &'a dyn DecisionModelPort,
+    pub retriever: &'a CandidateRetriever,
+    pub query: &'a NormalizedQuery,
+    pub task_type: TaskType,
+    pub snapshot: &'a WorktreeSnapshot,
+    pub candidates: &'a [Candidate],
+    pub deadline: Instant,
+    pub trace_dir: Option<&'a Path>,
+}
+
 pub struct RelevanceEngine {
     thresholds: ScoringThresholds,
 }
@@ -65,17 +77,15 @@ impl RelevanceEngine {
     }
 
     /// Run coarse-to-fine scoring via `DecisionModelPort` (§8.1).
-    pub async fn score_candidates(
-        &self,
-        model: &dyn DecisionModelPort,
-        retriever: &CandidateRetriever,
-        query: &NormalizedQuery,
-        task_type: TaskType,
-        snapshot: &WorktreeSnapshot,
-        candidates: &[Candidate],
-        deadline: Instant,
-        trace_dir: Option<&Path>,
-    ) -> Result<RelevanceOutcome, ModelError> {
+    pub async fn score_candidates(&self, req: ScoreRequest<'_>) -> Result<RelevanceOutcome, ModelError> {
+        let model = req.model;
+        let retriever = req.retriever;
+        let query = req.query;
+        let task_type = req.task_type;
+        let snapshot = req.snapshot;
+        let candidates = req.candidates;
+        let deadline = req.deadline;
+        let trace_dir = req.trace_dir;
         if candidates.is_empty() {
             return Ok(RelevanceOutcome {
                 scored_blocks: Vec::new(),
@@ -98,15 +108,18 @@ impl RelevanceEngine {
 
         let mut coarse_scores: HashMap<String, f32> = HashMap::new();
         if !coarse_pool.is_empty() {
-            let (state, questions, tag_to_sym) = build_coarse_request(query, &coarse_pool);
-            maybe_write_trace(trace_dir, "coarse", &state);
-            let answers = model.score(&state, &questions, deadline).await?;
-            for (tag, sym_id) in tag_to_sym {
-                let p_yes = answers
-                    .get(&tag)
-                    .map(|a| a.prob("yes"))
-                    .unwrap_or(0.0);
-                coarse_scores.insert(sym_id, p_yes);
+            let (state, questions, tag_to_sym) =
+                build_coarse_request(query, &coarse_pool, caps.context_window);
+            if !questions.is_empty() {
+                maybe_write_trace(trace_dir, "coarse", &state);
+                let answers = model.score(&state, &questions, deadline).await?;
+                for (tag, sym_id) in tag_to_sym {
+                    let p_yes = answers
+                        .get(&tag)
+                        .map(|a| a.prob("yes"))
+                        .unwrap_or(0.0);
+                    coarse_scores.insert(sym_id, p_yes);
+                }
             }
         }
 
@@ -142,7 +155,7 @@ impl RelevanceEngine {
             self.thresholds.max_fine_candidates.min(max_q)
         } else {
             // Two `noul` questions per block when runtime lacks `score` (§8.1).
-            self.thresholds.max_fine_candidates.min(max_q / 2)
+            self.thresholds.max_fine_candidates.min(max_q / 2).max(1)
         };
 
         for (c, _) in survivors {
@@ -169,9 +182,14 @@ impl RelevanceEngine {
             &fine_set,
             caps.supports_score,
             self.thresholds.window_line_limit,
+            caps.context_window,
         );
-        maybe_write_trace(trace_dir, "fine", &fine_state);
-        let fine_answers = model.score(&fine_state, &fine_questions, deadline).await?;
+        let fine_answers = if fine_questions.is_empty() {
+            HashMap::new()
+        } else {
+            maybe_write_trace(trace_dir, "fine", &fine_state);
+            model.score(&fine_state, &fine_questions, deadline).await?
+        };
 
         let mut scored_blocks = Vec::new();
         let mut max_p_full = 0.0_f32;
@@ -218,7 +236,11 @@ impl RelevanceEngine {
 
         // 3. Optional one-shot query widening on low confidence if time remains (§8.1).
         let mut widened_query = false;
-        let mut scored_count = coarse_pool.len().max(fine_set.len());
+        let mut scored_syms: HashSet<String> = coarse_pool
+            .iter()
+            .map(|c| c.block.symbol_id.clone())
+            .chain(fine_set.iter().map(|c| c.block.symbol_id.clone()))
+            .collect();
         let time_left = deadline.saturating_duration_since(Instant::now());
         if max_p_full < self.thresholds.low_confidence_max_p_full
             && time_left > Duration::from_millis(500)
@@ -236,32 +258,36 @@ impl RelevanceEngine {
                     .collect();
 
                 if !new_cands.is_empty() {
-                    widened_query = true;
                     let refs: Vec<&Candidate> = new_cands.iter().collect();
-                    let (w_state, w_qs, w_map) = build_coarse_request(&widened_q, &refs);
-                    maybe_write_trace(trace_dir, "widened_coarse", &w_state);
-                    if let Ok(w_ans) = model.score(&w_state, &w_qs, deadline).await {
-                        scored_count += refs.len();
-                        for (tag, sym_id) in w_map {
-                            let p = w_ans.get(&tag).map(|a| a.prob("yes")).unwrap_or(0.0);
-                            if p >= self.thresholds.coarse_keep {
-                                if let Some(c) = new_cands.iter().find(|c| c.block.symbol_id == sym_id)
-                                {
-                                    let mut r = c.reasons.clone();
-                                    r.insert(Reason::Widened);
-                                    let lvl = if p >= self.thresholds.fine_full {
-                                        Level::Full
-                                    } else {
-                                        Level::Skeleton
-                                    };
-                                    max_p_full = max_p_full.max(p);
-                                    scored_blocks.push(ScoredBlock {
-                                        block: c.block.clone(),
-                                        level: lvl,
-                                        p_full: p,
-                                        reasons: r,
-                                        pinned: false,
-                                    });
+                    let (w_state, w_qs, w_map) =
+                        build_coarse_request(&widened_q, &refs, caps.context_window);
+                    if !w_qs.is_empty() {
+                        maybe_write_trace(trace_dir, "widened_coarse", &w_state);
+                        if let Ok(w_ans) = model.score(&w_state, &w_qs, deadline).await {
+                            widened_query = true;
+                            for (tag, sym_id) in w_map {
+                                scored_syms.insert(sym_id.clone());
+                                let p = w_ans.get(&tag).map(|a| a.prob("yes")).unwrap_or(0.0);
+                                if p >= self.thresholds.coarse_keep {
+                                    if let Some(c) =
+                                        new_cands.iter().find(|c| c.block.symbol_id == sym_id)
+                                    {
+                                        let mut r = c.reasons.clone();
+                                        r.insert(Reason::Widened);
+                                        let lvl = if p >= self.thresholds.fine_full {
+                                            Level::Full
+                                        } else {
+                                            Level::Skeleton
+                                        };
+                                        max_p_full = max_p_full.max(p);
+                                        scored_blocks.push(ScoredBlock {
+                                            block: c.block.clone(),
+                                            level: lvl,
+                                            p_full: p,
+                                            reasons: r,
+                                            pinned: false,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -269,6 +295,7 @@ impl RelevanceEngine {
                 }
             }
         }
+        let scored_count = scored_syms.len();
 
         scored_blocks.sort_by(|a, b| {
             b.p_full
@@ -332,26 +359,46 @@ impl RelevanceEngine {
     }
 }
 
+/// Sanitize `[B..]` / `[/B..]` tags inside prompt views so they cannot collide with block delimiters.
+fn sanitize_delimiters(text: &str) -> String {
+    text.replace("[B", "[ B").replace("[/B", "[/ B")
+}
+
 /// Build request-local `[B00]...[/B00]` coarse pass state (§8.1).
 fn build_coarse_request(
     query: &NormalizedQuery,
     candidates: &[&Candidate],
+    context_window: usize,
 ) -> (String, BTreeMap<String, Question>, Vec<(String, String)>) {
-    let mut state = format!("Task: {}\n\nCandidates:\n", query.raw_intent);
+    let token_cap = (context_window * 85) / 100;
+    let mut state = format!(
+        "Task: {}\n\nCandidates:\n",
+        sanitize_delimiters(&query.raw_intent)
+    );
+    let mut used_tokens = estimate_tokens(&state);
     let mut questions = BTreeMap::new();
     let mut tag_map = Vec::with_capacity(candidates.len());
 
     for (idx, cand) in candidates.iter().enumerate() {
         let tag = format!("B{idx:02}");
-        state.push_str(&format!(
-            "[{tag}] {} ({:?}) — {}\n",
-            cand.block.file_path, cand.block.kind, cand.block.signature
-        ));
+        let mut entry = format!(
+            "[{tag}] {} ({:?}) - {}\n",
+            cand.block.file_path,
+            cand.block.kind,
+            sanitize_delimiters(&cand.block.signature)
+        );
         if !cand.block.doc.is_empty() {
             let first_doc = cand.block.doc.lines().take(2).collect::<Vec<_>>().join(" ");
-            state.push_str(&format!("  doc: {first_doc}\n"));
+            entry.push_str(&format!("  doc: {}\n", sanitize_delimiters(&first_doc)));
         }
-        state.push_str(&format!("[/{tag}]\n"));
+        entry.push_str(&format!("[/{tag}]\n"));
+
+        let entry_tokens = estimate_tokens(&entry);
+        if !questions.is_empty() && used_tokens + entry_tokens > token_cap {
+            break;
+        }
+        used_tokens += entry_tokens;
+        state.push_str(&entry);
 
         questions.insert(
             tag.clone(),
@@ -373,15 +420,31 @@ fn build_fine_request<'a>(
     candidates: &[&'a Candidate],
     supports_score: bool,
     line_limit: usize,
+    context_window: usize,
 ) -> (String, BTreeMap<String, Question>, Vec<(String, &'a Candidate)>) {
-    let mut state = format!("Task: {}\n\nCandidate Bodies:\n", query.raw_intent);
+    let token_cap = (context_window * 85) / 100;
+    let mut state = format!(
+        "Task: {}\n\nCandidate Bodies:\n",
+        sanitize_delimiters(&query.raw_intent)
+    );
+    let mut used_tokens = estimate_tokens(&state);
     let mut questions = BTreeMap::new();
     let mut tag_map = Vec::with_capacity(candidates.len());
 
     for (idx, cand) in candidates.iter().enumerate() {
         let tag = format!("B{idx:02}");
-        let view = keyword_centred_window(&cand.block, &query.terms, line_limit);
-        state.push_str(&format!("[{tag}] {}\n{view}\n[/{tag}]\n", cand.block.file_path));
+        let view = sanitize_delimiters(&keyword_centred_window(
+            &cand.block,
+            &query.terms,
+            line_limit,
+        ));
+        let entry = format!("[{tag}] {}\n{view}\n[/{tag}]\n", cand.block.file_path);
+        let entry_tokens = estimate_tokens(&entry);
+        if !questions.is_empty() && used_tokens + entry_tokens > token_cap {
+            break;
+        }
+        used_tokens += entry_tokens;
+        state.push_str(&entry);
 
         if supports_score {
             questions.insert(
@@ -450,18 +513,33 @@ pub fn keyword_centred_window(block: &Block, terms: &[String], line_limit: usize
         }
     }
 
+    let tail_count = 6.min(lines.len());
+    let tail_start = lines.len().saturating_sub(tail_count);
+    let body_budget = line_limit.saturating_sub(tail_count + 1);
+
     let mut out = Vec::new();
     let mut skipping = false;
     let mut skipped_count = 0usize;
-    for (i, line) in lines.iter().enumerate() {
+    for (i, line) in lines.iter().enumerate().take(tail_start) {
         if keep[i] {
             if skipping {
                 out.push(format!("// ... ({skipped_count} lines omitted) ..."));
                 skipping = false;
                 skipped_count = 0;
             }
-            out.push((*line).to_string());
-            if out.len() >= line_limit {
+            let truncated: String = if line.chars().count() > 300 {
+                let prefix: String = line.chars().take(297).collect();
+                format!("{prefix}...")
+            } else {
+                (*line).to_string()
+            };
+            out.push(truncated);
+            if out.len() >= body_budget {
+                let omitted = tail_start.saturating_sub(i + 1);
+                if omitted > 0 {
+                    out.push(format!("// ... ({omitted} lines omitted) ..."));
+                }
+                skipping = false;
                 break;
             }
         } else {
@@ -469,8 +547,17 @@ pub fn keyword_centred_window(block: &Block, terms: &[String], line_limit: usize
             skipped_count += 1;
         }
     }
-    if skipping {
+    if skipping && skipped_count > 0 {
         out.push(format!("// ... ({skipped_count} lines omitted) ..."));
+    }
+    for line in &lines[tail_start..] {
+        let truncated: String = if line.chars().count() > 300 {
+            let prefix: String = line.chars().take(297).collect();
+            format!("{prefix}...")
+        } else {
+            (*line).to_string()
+        };
+        out.push(truncated);
     }
     out.join("\n")
 }

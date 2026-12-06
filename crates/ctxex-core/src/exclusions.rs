@@ -1,4 +1,4 @@
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::path::Path;
 
 /// Indexing exclusion filter (§7.5):
@@ -14,10 +14,8 @@ pub struct ExclusionFilter {
 }
 
 const SECRET_PATTERNS: &[&str] = &[
-    "**/.env",
-    "**/.env.*",
-    ".env",
-    ".env.*",
+    "**/.env*",
+    ".env*",
     "**/*.pem",
     "**/*.key",
     "**/*.p12",
@@ -92,7 +90,7 @@ impl ExclusionFilter {
 fn build_globset(patterns: &[&str]) -> GlobSet {
     let mut builder = GlobSetBuilder::new();
     for pat in patterns {
-        if let Ok(g) = Glob::new(pat) {
+        if let Ok(g) = GlobBuilder::new(pat).case_insensitive(true).build() {
             builder.add(g);
         }
     }
@@ -108,7 +106,9 @@ mod tests {
         let f = ExclusionFilter::new(1_048_576);
         assert!(f.is_excluded_path(Path::new(".env")));
         assert!(f.is_excluded_path(Path::new(".env.production")));
-        assert!(f.is_excluded_path(Path::new("config/tls/server.pem")));
+        assert!(f.is_excluded_path(Path::new(".envrc")));
+        assert!(f.is_excluded_path(Path::new(".ENV")));
+        assert!(f.is_excluded_path(Path::new("config/tls/Server.PEM")));
         assert!(f.is_excluded_path(Path::new("deploy/secrets/api.yaml")));
         assert!(f.is_excluded_path(Path::new("credentials.json")));
         assert!(f.is_excluded_path(Path::new("node_modules/foo/index.js")));
@@ -122,7 +122,7 @@ mod tests {
     fn excludes_binary_and_oversized() {
         let f = ExclusionFilter::new(16);
         assert!(f.is_excluded_content(&[0u8, 1, 2]));
-        assert!(f.is_excluded_content(&vec![b'a'; 17]));
+        assert!(f.is_excluded_content(&[b'a'; 17]));
         assert!(!f.is_excluded_content(b"fn main() {}"));
     }
 }

@@ -5,8 +5,10 @@ use crate::store::{IndexStore, WorktreeSnapshot};
 use ctxex_core::config::IndexConfig;
 use ctxex_core::exclusions::ExclusionFilter;
 use ctxex_core::hash::file_hash;
+use ctxex_core::security::resolve_confined_path;
 use ctxex_core::types::IndexState;
 use dashmap::DashMap;
+use ignore::gitignore::GitignoreBuilder;
 use ignore::WalkBuilder;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashSet;
@@ -26,6 +28,7 @@ pub struct WorkspaceIndexer {
     exclusions: Arc<ExclusionFilter>,
     extra_ignore_file: String,
     watchers: DashMap<PathBuf, RecommendedWatcher>,
+    init_locks: DashMap<PathBuf, Arc<parking_lot::Mutex<()>>>,
 }
 
 impl WorkspaceIndexer {
@@ -37,6 +40,7 @@ impl WorkspaceIndexer {
             exclusions: Arc::new(ExclusionFilter::new(config.max_file_bytes)),
             extra_ignore_file: config.extra_ignore_file.clone(),
             watchers: DashMap::new(),
+            init_locks: DashMap::new(),
         }
     }
 
@@ -46,13 +50,32 @@ impl WorkspaceIndexer {
 
     /// Ensure a worktree is indexed and watched; builds synchronously on first use.
     pub fn ensure_indexed_sync(self: &Arc<Self>, canonical_root: &Path) -> WorktreeSnapshot {
-        if !self.store.contains_worktree(canonical_root) {
-            self.index_workspace_full(canonical_root);
-            self.start_watcher(canonical_root);
+        if let Some(snap) = self.store.snapshot(canonical_root) {
+            if snap.index_state != IndexState::Warming {
+                return snap;
+            }
         }
+        let lock = self
+            .init_locks
+            .entry(canonical_root.to_path_buf())
+            .or_insert_with(|| Arc::new(parking_lot::Mutex::new(())))
+            .clone();
+        let _guard = lock.lock();
+        if let Some(snap) = self.store.snapshot(canonical_root) {
+            if snap.index_state != IndexState::Warming {
+                return snap;
+            }
+        }
+        self.index_workspace_full(canonical_root);
+        self.start_watcher(canonical_root);
         self.store
             .snapshot(canonical_root)
-            .expect("worktree just indexed")
+            .unwrap_or_else(|| {
+                self.index_workspace_full(canonical_root);
+                self.store
+                    .snapshot(canonical_root)
+                    .expect("worktree just indexed")
+            })
     }
 
     /// Full workspace walk and base index build (§7.4, §7.5).
@@ -88,7 +111,7 @@ impl WorkspaceIndexer {
                 continue;
             }
             let rel_str = rel.to_string_lossy().replace('\\', "/");
-            if let Some((fhash, parsed)) = self.parse_file(path, &rel_str) {
+            if let Some((fhash, parsed)) = self.parse_file(canonical_root, &rel_str) {
                 parsed_files.push((rel_str, fhash, parsed));
             }
         }
@@ -103,9 +126,18 @@ impl WorkspaceIndexer {
         info!(root = %canonical_root.display(), "indexed workspace");
     }
 
-    /// Parse a single file, using content-addressed blob cache when unchanged across worktrees.
-    pub fn parse_file(&self, abs_path: &Path, rel_path: &str) -> Option<(String, Arc<ParsedFile>)> {
-        let bytes = std::fs::read(abs_path).ok()?;
+    /// Parse a single file after verifying symlink confinement and file size limits.
+    pub fn parse_file(
+        &self,
+        canonical_root: &Path,
+        rel_path: &str,
+    ) -> Option<(String, Arc<ParsedFile>)> {
+        let resolved = resolve_confined_path(canonical_root, rel_path).ok()?;
+        let meta = std::fs::metadata(&resolved).ok()?;
+        if !meta.is_file() || meta.len() as usize > self.exclusions.max_file_bytes() {
+            return None;
+        }
+        let bytes = std::fs::read(&resolved).ok()?;
         if self.exclusions.is_excluded_content(&bytes) {
             return None;
         }
@@ -132,10 +164,12 @@ impl WorkspaceIndexer {
         let Ok(rel) = abs_path.strip_prefix(canonical_root) else {
             return;
         };
-        if self.exclusions.is_excluded_path(rel) {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if self.exclusions.is_excluded_path(rel) || self.is_gitignored(canonical_root, abs_path, false) {
+            let wt = self.store.get_or_create_worktree(canonical_root);
+            wt.write().remove_file_delta(&rel_str);
             return;
         }
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
         let wt = self.store.get_or_create_worktree(canonical_root);
 
         if !abs_path.exists() {
@@ -144,7 +178,7 @@ impl WorkspaceIndexer {
             return;
         }
 
-        if let Some((fhash, parsed)) = self.parse_file(abs_path, &rel_str) {
+        if let Some((fhash, parsed)) = self.parse_file(canonical_root, &rel_str) {
             let mut needs_rebuild = false;
             {
                 let mut g = wt.write();
@@ -160,6 +194,33 @@ impl WorkspaceIndexer {
                 debug!(root = %canonical_root.display(), "delta threshold exceeded; rebuilding base index");
                 self.index_workspace_full(canonical_root);
             }
+        } else {
+            // File became binary, oversized, non-UTF8, or an escaping symlink: remove stale blocks.
+            let mut g = wt.write();
+            g.remove_file_delta(&rel_str);
+        }
+    }
+
+    fn is_gitignored(&self, canonical_root: &Path, abs_path: &Path, is_dir: bool) -> bool {
+        let mut builder = GitignoreBuilder::new(canonical_root);
+        let root_gi = canonical_root.join(".gitignore");
+        if root_gi.exists() {
+            let _ = builder.add(root_gi);
+        }
+        let exclude_gi = canonical_root.join(".git/info/exclude");
+        if exclude_gi.exists() {
+            let _ = builder.add(exclude_gi);
+        }
+        if !self.extra_ignore_file.is_empty() {
+            let extra = canonical_root.join(&self.extra_ignore_file);
+            if extra.exists() {
+                let _ = builder.add(extra);
+            }
+        }
+        if let Ok(gi) = builder.build() {
+            gi.matched_path_or_any_parents(abs_path, is_dir).is_ignore()
+        } else {
+            false
         }
     }
 

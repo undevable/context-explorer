@@ -271,6 +271,7 @@ impl NonCodeChunker for YamlJsonTomlChunker {
         }
 
         let mut out = ParsedFile::default();
+        let mut seen_ids: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for (path, start, end) in sections {
             if start > end || end == 0 {
                 continue;
@@ -279,7 +280,14 @@ impl NonCodeChunker for YamlJsonTomlChunker {
             if text.trim().is_empty() {
                 continue;
             }
-            let (symbol_id, stab) = jsonpath_symbol_id(rel_path, &path);
+            let (base_id, stab) = jsonpath_symbol_id(rel_path, &path);
+            let count = seen_ids.entry(base_id.clone()).or_insert(0);
+            *count += 1;
+            let symbol_id = if *count == 1 {
+                base_id
+            } else {
+                format!("{base_id}#ord{count}")
+            };
             let name = path.last().cloned().unwrap_or_else(|| "$".into());
             let sig = text.lines().next().unwrap_or("").trim().to_string();
             out.blocks.push(Block {
@@ -332,6 +340,7 @@ impl NonCodeChunker for SqlChunker {
         let lines: Vec<&str> = source.lines().collect();
         let offsets = line_offsets(source);
         let mut out = ParsedFile::default();
+        let mut seen_ids: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let mut cur_start = 1usize;
         let mut ord = 0usize;
 
@@ -341,7 +350,7 @@ impl NonCodeChunker for SqlChunker {
                 let (text, byte_range) = slice_lines(source, &offsets, cur_start, end);
                 if !text.trim().is_empty() {
                     ord += 1;
-                    let (symbol_id, stab, name) = if let Some(caps) = sql_header_re().captures(text)
+                    let (base_id, stab, name) = if let Some(caps) = sql_header_re().captures(text)
                     {
                         let kind = format!(
                             "{}_{}",
@@ -354,6 +363,13 @@ impl NonCodeChunker for SqlChunker {
                     } else {
                         let (id, s) = sql_symbol_id(rel_path, "stmt", "sql", Some(ord));
                         (id, s, format!("stmt#ord{ord}"))
+                    };
+                    let count = seen_ids.entry(base_id.clone()).or_insert(0);
+                    *count += 1;
+                    let symbol_id = if *count == 1 {
+                        base_id
+                    } else {
+                        format!("{base_id}#ord{count}")
                     };
                     let sig = text.lines().next().unwrap_or("").trim().to_string();
                     out.blocks.push(Block {

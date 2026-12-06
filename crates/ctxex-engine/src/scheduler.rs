@@ -1,7 +1,7 @@
 use crate::assembler::ContextAssembler;
 use crate::model_port::{build_model_adapter, DecisionModelPort};
 use crate::normalizer::QueryNormalizer;
-use crate::relevance::{RelevanceEngine, ScoringThresholds};
+use crate::relevance::{RelevanceEngine, ScoreRequest, ScoringThresholds};
 use crate::resolver::SymbolResolver;
 use crate::retriever::{CandidateRetriever, MAX_CANDIDATES};
 use ctxex_core::config::Config;
@@ -25,6 +25,15 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 const CACHE_TTL: Duration = Duration::from_secs(60);
+const MAX_CACHE_ENTRIES: usize = 512;
+
+struct QueueGuard(Arc<AtomicUsize>);
+
+impl Drop for QueueGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 struct CachedExplore {
     output: ExploreCodebaseOutput,
@@ -56,6 +65,7 @@ pub struct EngineService {
 
     sessions: DashMap<String, SessionInfo>,
     last_session_disconnect: parking_lot::Mutex<Option<Instant>>,
+    started_at: Instant,
 }
 
 impl EngineService {
@@ -82,6 +92,7 @@ impl EngineService {
             result_cache: DashMap::new(),
             sessions: DashMap::new(),
             last_session_disconnect: parking_lot::Mutex::new(None),
+            started_at: Instant::now(),
         }
     }
 
@@ -125,10 +136,11 @@ impl EngineService {
         if !self.sessions.is_empty() {
             return false;
         }
-        if let Some(ts) = *self.last_session_disconnect.lock() {
-            return ts.elapsed() >= self.config.daemon.idle_exit;
-        }
-        false
+        let idle_since = self
+            .last_session_disconnect
+            .lock()
+            .unwrap_or(self.started_at);
+        idle_since.elapsed() >= self.config.daemon.idle_exit
     }
 
     pub fn evict_idle_worktrees(&self) -> usize {
@@ -136,9 +148,18 @@ impl EngineService {
         for entry in self.sessions.iter() {
             active.extend(entry.value().workspaces.iter().cloned());
         }
-        self.indexer
+        let evicted = self
+            .indexer
             .store()
-            .evict_idle_worktrees(self.config.daemon.worktree_idle_evict, &active)
+            .evict_idle_worktrees(self.config.daemon.worktree_idle_evict, &active);
+        for root in &evicted {
+            self.indexer.stop_watcher(root);
+        }
+        evicted.len()
+    }
+
+    pub fn queued_request_count(&self) -> usize {
+        self.queued_requests.load(Ordering::SeqCst)
     }
 
     /// Execute `explore_codebase` end-to-end (§8.1, §8.2, §9.1).
@@ -193,6 +214,8 @@ impl EngineService {
                 );
                 return Ok(cached);
             }
+            drop(entry);
+            self.result_cache.remove(&cache_key);
         }
 
         // 1. Normalize query + retrieve candidates.
@@ -209,10 +232,16 @@ impl EngineService {
             RelevanceEngine::degraded_from_candidates(&candidates)
         } else {
             let queued_before = self.queued_requests.fetch_add(1, Ordering::SeqCst);
+            let _queue_guard = QueueGuard(Arc::clone(&self.queued_requests));
             let remaining = deadline.saturating_duration_since(Instant::now());
-            // Estimate ~600ms per queued request ahead of us; if wait would blow deadline, degrade immediately.
-            let est_wait = Duration::from_millis((queued_before as u64) * 600);
-            let res = if est_wait + Duration::from_millis(250) >= remaining {
+            let max_conc = self.config.limits.max_concurrent_model_requests.max(1);
+            // Estimate ~600ms per queued batch ahead of us; if wait would blow deadline, degrade immediately.
+            let batches_ahead = queued_before / max_conc;
+            let est_wait = Duration::from_millis((batches_ahead as u64) * 600);
+            if remaining <= Duration::from_millis(250) && queued_before == 0 {
+                degraded_reason = Some(DegradedReason::Deadline);
+                RelevanceEngine::degraded_from_candidates(&candidates)
+            } else if est_wait + Duration::from_millis(250) >= remaining {
                 degraded_reason = Some(DegradedReason::QueueTimeout);
                 RelevanceEngine::degraded_from_candidates(&candidates)
             } else {
@@ -224,20 +253,17 @@ impl EngineService {
 
                 match acquire {
                     Ok(Ok(_permit)) => {
-                        match self
-                            .relevance
-                            .score_candidates(
-                                self.model.as_ref(),
-                                &self.retriever,
-                                &normalized,
-                                input.task_type,
-                                &snapshot,
-                                &candidates,
-                                deadline,
-                                self.config.observability.trace_dir.as_deref(),
-                            )
-                            .await
-                        {
+                        let req = ScoreRequest {
+                            model: self.model.as_ref(),
+                            retriever: &self.retriever,
+                            query: &normalized,
+                            task_type: input.task_type,
+                            snapshot: &snapshot,
+                            candidates: &candidates,
+                            deadline,
+                            trace_dir: self.config.observability.trace_dir.as_deref(),
+                        };
+                        match self.relevance.score_candidates(req).await {
                             Ok(o) => o,
                             Err(err) => {
                                 warn!(error = %err, "decision model failed; serving degraded response");
@@ -251,9 +277,7 @@ impl EngineService {
                         RelevanceEngine::degraded_from_candidates(&candidates)
                     }
                 }
-            };
-            self.queued_requests.fetch_sub(1, Ordering::SeqCst);
-            res
+            }
         };
 
         // 3. Context assembly & reading exact bytes from disk (§8.1).
@@ -284,8 +308,18 @@ impl EngineService {
             low_confidence_hint: outcome.low_confidence_hint,
         };
 
-        // Cache non-warming results across sessions.
-        if snapshot.index_state == IndexState::Ready {
+        // Cache only healthy non-degraded results across sessions, with bounded capacity.
+        if snapshot.index_state == IndexState::Ready && degraded_reason.is_none() {
+            if self.result_cache.len() >= MAX_CACHE_ENTRIES {
+                self.result_cache
+                    .retain(|_, v| v.inserted_at.elapsed() <= CACHE_TTL);
+                if self.result_cache.len() >= MAX_CACHE_ENTRIES {
+                    if let Some(first_key) = self.result_cache.iter().next().map(|e| e.key().clone())
+                    {
+                        self.result_cache.remove(&first_key);
+                    }
+                }
+            }
             self.result_cache.insert(
                 cache_key,
                 CachedExplore {

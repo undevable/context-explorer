@@ -489,3 +489,169 @@ async fn rejects_workspace_outside_allowlist() {
     assert!(matches!(err, CtxexError::WorkspaceNotAllowed(_)));
     assert_eq!(err.code(), "WORKSPACE_NOT_ALLOWED");
 }
+
+#[tokio::test]
+async fn symlink_escape_excluded_and_deleted_file_never_serves_stale_ram() {
+    let outside = TempDir::new().unwrap();
+    write_file(outside.path(), "secret.rs", "pub fn top_secret_key() {}\n");
+
+    let dir = setup_sample_workspace();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.rs"),
+            dir.path().join("src/escaped.rs"),
+        )
+        .unwrap();
+    }
+
+    let cfg = make_config(dir.path());
+    let svc = EngineService::new(cfg);
+    let root_canon = fs::canonicalize(dir.path()).unwrap();
+    let snap = svc.indexer.ensure_indexed_sync(&root_canon);
+
+    // Escaping symlink must never be indexed.
+    assert!(!snap
+        .blocks
+        .keys()
+        .any(|k| k.contains("escaped.rs") || k.contains("top_secret_key")));
+    // Rust struct + trait impl must both exist without overwriting each other.
+    assert!(snap.block("src/auth/jwt.rs::JwtService").is_some());
+    assert!(snap
+        .block("src/auth/jwt.rs::JwtService::<fmt::Display>::impl")
+        .is_some());
+
+    // Removing a file on disk before watcher updates must return Deleted (never stale RAM content).
+    fs::remove_file(dir.path().join("pkg/cache/store.go")).unwrap();
+    let res = svc
+        .resolve_symbol(
+            None,
+            ResolveSymbolInput {
+                workspace_root: root_canon.display().to_string(),
+                symbol_id: "pkg/cache/store.go::Store::Get".into(),
+                block_hash: None,
+                include_content: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status, ResolveStatus::Deleted);
+    assert!(res.content.is_none());
+}
+
+#[tokio::test]
+async fn cancelled_request_does_not_leak_queue_and_degraded_is_not_cached() {
+    let dir = setup_sample_workspace();
+    let cfg = make_config(dir.path());
+    let slow_model = Arc::new(MockDecisionModel {
+        simulated_latency: std::time::Duration::from_millis(200),
+        ..Default::default()
+    });
+    let svc = Arc::new(EngineService::with_model(cfg.clone(), slow_model));
+
+    // Drop an in-flight explore_codebase future mid-flight.
+    let svc_clone = Arc::clone(&svc);
+    let root_str = dir.path().display().to_string();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_millis(10),
+        svc_clone.explore_codebase(
+            None,
+            ExploreCodebaseInput {
+                intent: "verify_token".into(),
+                keywords_or_symbols: vec![],
+                task_type: TaskType::Explain,
+                scope_hints: vec![],
+                workspace_root: root_str.clone(),
+                token_budget: 2000,
+            },
+        ),
+    )
+    .await;
+    assert_eq!(svc.queued_request_count(), 0);
+
+    // Degraded response (ModelLoading) must NOT be cached across calls.
+    let loading_model = Arc::new(MockDecisionModel {
+        fail_with: Some(DegradedReason::ModelLoading),
+        ..Default::default()
+    });
+    let svc2 = EngineService::with_model(cfg, loading_model);
+    let out1 = svc2
+        .explore_codebase(
+            None,
+            ExploreCodebaseInput {
+                intent: "verify_token".into(),
+                keywords_or_symbols: vec![],
+                task_type: TaskType::Explain,
+                scope_hints: vec![],
+                workspace_root: root_str.clone(),
+                token_budget: 2000,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(out1.stats.degraded);
+
+    let out2 = svc2
+        .explore_codebase(
+            None,
+            ExploreCodebaseInput {
+                intent: "verify_token".into(),
+                keywords_or_symbols: vec![],
+                task_type: TaskType::Explain,
+                scope_hints: vec![],
+                workspace_root: root_str,
+                token_budget: 2000,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(out2.stats.degraded);
+    assert_eq!(svc2.metrics.snapshot().cache_hits, 0);
+}
+
+#[tokio::test]
+async fn ollama_http_adapter_parses_valid_and_rejects_malformed_json() {
+    use ctxex_engine::model_port::{DecisionModelPort, OllamaAdapter, Question};
+    use std::collections::BTreeMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        for idx in 0..2 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = if idx == 0 {
+                r#"{"answers":{"B00":{"probabilities":{"yes":0.9,"no":0.1},"confidence":0.9}}}"#
+            } else {
+                r#"{"choices":[{"text":"unexpected"}]}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let adapter = OllamaAdapter::new(format!("http://{addr}"), "clef-flash:9b-mlx-bf16".into());
+    let mut qs = BTreeMap::new();
+    qs.insert(
+        "B00".to_string(),
+        Question::Noul {
+            instructions: "needed?".to_string(),
+        },
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+
+    let ok = adapter.score("[B00] fn a() [/B00]", &qs, deadline).await.unwrap();
+    assert!((ok["B00"].prob("yes") - 0.9).abs() < 1e-4);
+
+    let err = adapter.score("[B00] fn a() [/B00]", &qs, deadline).await;
+    assert!(err.is_err());
+
+    server.await.unwrap();
+}

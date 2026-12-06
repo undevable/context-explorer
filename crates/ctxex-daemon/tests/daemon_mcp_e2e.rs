@@ -38,7 +38,7 @@ async fn daemon_unix_socket_permissions_handshake_and_mcp_tools_roundtrip() {
 
     let run_dir = TempDir::new().unwrap();
     let sock_dir = run_dir.path().join("sock");
-    let sock_path = sock_dir.join("ctxexd.sock");
+    let sock_path = sock_dir.join("cxd.sock");
 
     let mut cfg = Config::default();
     cfg.daemon.socket = sock_path.display().to_string();
@@ -73,14 +73,14 @@ async fn daemon_unix_socket_permissions_handshake_and_mcp_tools_roundtrip() {
     let (rh, mut wh) = stream.into_split();
     let mut reader = BufReader::new(rh);
 
-    // 1. Handshake (`ctxex/hello`)
+    // 1. Handshake (`cx/hello`)
     let hello = rpc_call(
         &mut reader,
         &mut wh,
         json!({
             "jsonrpc": "2.0",
             "id": 1,
-            "method": "ctxex/hello",
+            "method": "cx/hello",
             "params": {
                 "protocol_version": PROTOCOL_VERSION,
                 "bridge_version": "0.1.0",
@@ -140,20 +140,47 @@ async fn daemon_unix_socket_permissions_handshake_and_mcp_tools_roundtrip() {
     let parsed: serde_json::Value = serde_json::from_str(body_text).unwrap();
     assert_eq!(parsed["blocks"][0]["symbol_id"], "src/lib.rs::greet_user");
 
-    // 4. `ctxex/status`
+    // 4. `ping`, `resolve_symbol`, `cx/status`, `cx/shutdown`
+    let ping = rpc_call(
+        &mut reader,
+        &mut wh,
+        json!({"jsonrpc": "2.0", "id": 5, "method": "ping", "params": {}}),
+    )
+    .await;
+    assert!(ping.error.is_none());
+
+    let resolve = rpc_call(
+        &mut reader,
+        &mut wh,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "resolve_symbol",
+                "arguments": {
+                    "symbol_id": "src/lib.rs::greet_user",
+                    "workspace_root": ws.path().display().to_string()
+                }
+            }
+        }),
+    )
+    .await;
+    let res_r = resolve.result.unwrap();
+    assert_eq!(res_r["isError"], false);
+
     let status = rpc_call(
         &mut reader,
         &mut wh,
-        json!({"jsonrpc": "2.0", "id": 5, "method": "ctxex/status", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 7, "method": "cx/status", "params": {}}),
     )
     .await;
     assert_eq!(status.result.unwrap()["sessions"], 1);
 
-    // 5. `ctxex/shutdown`
     let sd = rpc_call(
         &mut reader,
         &mut wh,
-        json!({"jsonrpc": "2.0", "id": 6, "method": "ctxex/shutdown", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 8, "method": "cx/shutdown", "params": {}}),
     )
     .await;
     assert_eq!(sd.result.unwrap()["shutting_down"], true);

@@ -61,7 +61,7 @@ pub fn short_sig_hash(normalized_params: &str) -> String {
 /// Approximates ~3.3 characters per token plus a small structural overhead.
 pub fn estimate_tokens(text: &str) -> usize {
     let chars = text.chars().count();
-    (chars.saturating_mul(10) + 32) / 33
+    chars.saturating_mul(10).div_ceil(33)
 }
 
 #[cfg(test)]

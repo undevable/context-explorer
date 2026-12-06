@@ -166,7 +166,7 @@ impl ExploreCodebaseInput {
         if self.workspace_root.trim().is_empty() {
             return Err("workspace_root must not be empty".to_string());
         }
-        let max_budget = max_output_tokens.min(20_000).max(1000);
+        let max_budget = max_output_tokens.clamp(1000, 20_000);
         if self.token_budget < 1000 || self.token_budget > max_budget {
             return Err(format!(
                 "token_budget must be between 1000 and {max_budget}"

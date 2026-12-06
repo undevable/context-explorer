@@ -174,10 +174,13 @@ impl DecisionModelPort for OllamaAdapter {
             return Err(ModelError::Unavailable(format!("HTTP {status}")));
         }
 
-        let val: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| ModelError::Unavailable(e.to_string()))?;
+        let val: serde_json::Value = resp.json().await.map_err(|e| {
+            if e.is_timeout() {
+                ModelError::Timeout
+            } else {
+                ModelError::Unavailable(e.to_string())
+            }
+        })?;
         parse_answers(&val)
     }
 
@@ -279,11 +282,28 @@ impl DecisionModelPort for OpenAiCompatScoreAdapter {
             return Err(ModelError::Unavailable(format!("HTTP {status}")));
         }
 
-        let val: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| ModelError::Unavailable(e.to_string()))?;
+        let val: serde_json::Value = resp.json().await.map_err(|e| {
+            if e.is_timeout() {
+                ModelError::Timeout
+            } else {
+                ModelError::Unavailable(e.to_string())
+            }
+        })?;
         parse_answers(&val)
+    }
+
+    async fn warmup(&self) -> Result<(), ModelError> {
+        let mut qs = BTreeMap::new();
+        qs.insert(
+            "w".to_string(),
+            Question::Noul {
+                instructions: "Is this a warmup check?".to_string(),
+            },
+        );
+        let _ = self
+            .score("warmup", &qs, Instant::now() + Duration::from_secs(5))
+            .await?;
+        Ok(())
     }
 }
 
@@ -308,7 +328,9 @@ fn parse_answers(val: &serde_json::Value) -> Result<HashMap<String, Answer>, Mod
     let root = val
         .get("answers")
         .or_else(|| val.get("results"))
-        .unwrap_or(val);
+        .ok_or_else(|| {
+            ModelError::Unavailable("missing 'answers' or 'results' field in model response".to_string())
+        })?;
     let obj = root
         .as_object()
         .ok_or_else(|| ModelError::Unavailable("invalid model response shape".to_string()))?;
@@ -326,6 +348,11 @@ fn parse_answers(val: &serde_json::Value) -> Result<HashMap<String, Answer>, Mod
             let y = yes_p as f32;
             probs.insert("yes".to_string(), y);
             probs.insert("no".to_string(), (1.0 - y).max(0.0));
+        }
+        if probs.is_empty() {
+            return Err(ModelError::Unavailable(format!(
+                "missing probabilities for question '{qid}'"
+            )));
         }
         let confidence = entry
             .get("confidence")
@@ -383,6 +410,9 @@ impl DecisionModelPort for MockDecisionModel {
                 DegradedReason::Deadline => ModelError::Timeout,
                 _ => ModelError::Unavailable("mock unavailable".into()),
             });
+        }
+        if deadline <= Instant::now() {
+            return Err(ModelError::Timeout);
         }
         if !self.simulated_latency.is_zero() {
             if Instant::now() + self.simulated_latency > deadline {

@@ -25,9 +25,11 @@ impl HistorySignals {
 
         // Mine co-change from last 200 commits.
         let output = Command::new("git")
+            .arg("-C")
+            .arg(workspace_root)
             .args([
-                "-C",
-                workspace_root.to_str().unwrap_or("."),
+                "-c",
+                "core.quotepath=false",
                 "log",
                 "-n",
                 "200",

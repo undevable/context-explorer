@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Single YAML configuration file read at start (§10).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub daemon: DaemonConfig,
@@ -17,19 +17,6 @@ pub struct Config {
     pub index: IndexConfig,
     #[serde(default)]
     pub observability: ObservabilityConfig,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            daemon: DaemonConfig::default(),
-            workspaces: WorkspacesConfig::default(),
-            model: ModelConfig::default(),
-            limits: LimitsConfig::default(),
-            index: IndexConfig::default(),
-            observability: ObservabilityConfig::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,7 +157,7 @@ pub struct IndexConfig {
 }
 
 fn default_extra_ignore_file() -> String {
-    ".ctxexignore".to_string()
+    ".cxignore".to_string()
 }
 
 fn default_max_file_bytes() -> usize {
@@ -193,22 +180,37 @@ pub struct ObservabilityConfig {
 }
 
 impl Config {
-    /// Default config file path: `~/.config/ctxex/config.yaml`.
+    /// Default config file path: `~/.config/cx/config.yaml`.
     pub fn default_config_path() -> PathBuf {
-        dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("ctxex")
-            .join("config.yaml")
+        if let Some(home) = dirs::home_dir() {
+            home.join(".config").join("cx").join("config.yaml")
+        } else {
+            dirs::config_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("cx")
+                .join("config.yaml")
+        }
     }
 
-    /// Load config from an explicit path, `$CTXEX_CONFIG`, or default path;
-    /// falls back to defaults if no file exists.
+    /// Load config from an explicit path, `$CX_CONFIG` (or `$CTXEX_CONFIG`), or default path;
+    /// falls back to defaults only when no explicit path was given and default file does not exist.
     pub fn load(explicit: Option<&Path>) -> anyhow::Result<Self> {
-        let path = explicit
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("CTXEX_CONFIG").map(PathBuf::from))
-            .unwrap_or_else(Self::default_config_path);
+        let explicit_env = std::env::var_os("CX_CONFIG")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("CTXEX_CONFIG").filter(|v| !v.is_empty()))
+            .map(PathBuf::from);
+        let explicit_path = explicit.map(PathBuf::from).or(explicit_env);
 
+        if let Some(path) = explicit_path {
+            if !path.exists() {
+                anyhow::bail!("config file not found: {}", path.display());
+            }
+            let raw = std::fs::read_to_string(&path)?;
+            let cfg: Config = serde_yaml::from_str(&raw)?;
+            return Ok(cfg);
+        }
+
+        let path = Self::default_config_path();
         if path.exists() {
             let raw = std::fs::read_to_string(&path)?;
             let cfg: Config = serde_yaml::from_str(&raw)?;
@@ -218,21 +220,22 @@ impl Config {
         }
     }
 
-    /// Resolve the Unix domain socket path (§10: `$TMPDIR/ctxex-$UID/ctxexd.sock` when `auto`).
+    /// Resolve the Unix domain socket path (§10: `$TMPDIR/cx-$UID/cxd.sock` when `auto`).
     pub fn resolved_socket_path(&self) -> PathBuf {
         if self.daemon.socket != "auto" && !self.daemon.socket.is_empty() {
             return PathBuf::from(&self.daemon.socket);
         }
         let uid = unsafe { libc::geteuid() };
         let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        base.join(format!("ctxex-{uid}")).join("ctxexd.sock")
+        base.join(format!("cx-{uid}")).join("cxd.sock")
     }
 
     /// Start lock file adjacent to the Unix socket (§8.5, §10).
     pub fn start_lock_path(&self) -> PathBuf {
         let sock = self.resolved_socket_path();
-        sock.with_file_name("ctxexd.lock")
+        sock.with_file_name("cxd.lock")
     }
 }

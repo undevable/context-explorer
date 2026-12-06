@@ -1,5 +1,5 @@
-use ctxex_core::types::{Block, BlockKind};
-use std::collections::{HashMap, HashSet};
+use ctxex_core::types::Block;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Per-worktree code graph derived from parsed blocks (§7.4).
 #[derive(Debug, Clone, Default)]
@@ -26,10 +26,23 @@ impl CodeGraph {
     ) -> Self {
         let mut graph = Self::default();
 
+        // Pre-index file stems/last segments in sorted order for O(1) deterministic import lookup.
+        let sorted_files: BTreeSet<String> = all_files.iter().cloned().collect();
+        let mut by_last_seg: HashMap<String, Vec<String>> = HashMap::new();
+        for f in &sorted_files {
+            let stem = f.rsplit_once('.').map(|(s, _)| s).unwrap_or(f.as_str());
+            if let Some(seg) = stem.rsplit('/').next() {
+                by_last_seg
+                    .entry(seg.to_string())
+                    .or_default()
+                    .push(f.clone());
+            }
+        }
+
         // Resolve import strings to repo-relative files where possible.
         for (file, raw_imports) in file_imports {
             for imp in raw_imports {
-                if let Some(target) = resolve_import_to_file(file, imp, all_files) {
+                if let Some(target) = resolve_import_to_file(file, imp, all_files, &by_last_seg) {
                     if target != *file {
                         graph
                             .imports
@@ -60,15 +73,6 @@ impl CodeGraph {
                     .di_bindings
                     .insert(block.symbol_id.clone(), block.di_bindings.clone());
             }
-            // Go implicit interface heuristic or Rust trait impl blocks already populate `implements`.
-            if matches!(block.kind, BlockKind::Impl) {
-                for tr in &block.implements {
-                    let entry = graph.interface_impls.entry(tr.clone()).or_default();
-                    if !entry.contains(&block.symbol_id) {
-                        entry.push(block.symbol_id.clone());
-                    }
-                }
-            }
         }
 
         // Compute module centrality and mark top hubs.
@@ -97,9 +101,9 @@ impl CodeGraph {
         graph
     }
 
-    /// Immediate import neighbours (both imported and importing) of a file.
+    /// Immediate import neighbours (both imported and importing) of a file, sorted deterministically.
     pub fn neighbours(&self, file: &str) -> Vec<String> {
-        let mut out = HashSet::new();
+        let mut out = BTreeSet::new();
         if let Some(s) = self.imports.get(file) {
             out.extend(s.iter().cloned());
         }
@@ -114,6 +118,7 @@ fn resolve_import_to_file(
     from_file: &str,
     raw_import: &str,
     all_files: &HashSet<String>,
+    by_last_seg: &HashMap<String, Vec<String>>,
 ) -> Option<String> {
     let cleaned = raw_import
         .trim()
@@ -144,15 +149,16 @@ fn resolve_import_to_file(
         return None;
     }
 
-    // Prefer exact stem/path suffix match.
-    for f in all_files {
-        let stem = f
-            .rsplit_once('.')
-            .map(|(s, _)| s)
-            .unwrap_or(f.as_str());
-        if stem.ends_with(tail) || stem.rsplit('/').next() == Some(last_seg) {
+    let candidates = by_last_seg.get(last_seg)?;
+    let tail_with_slash = format!("/{tail}");
+    for f in candidates {
+        let stem = f.rsplit_once('.').map(|(s, _)| s).unwrap_or(f.as_str());
+        if stem == tail || stem.ends_with(&tail_with_slash) {
             return Some(f.clone());
         }
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].clone());
     }
     None
 }

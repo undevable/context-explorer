@@ -1,25 +1,25 @@
-# Clef-Flash — Local Code Context Engine
+# `cx` (`context-explorer`) - Local Code Context Engine
 
 ## Architecture Design · v1
 
 | | |
 |---|---|
-| **Status** | Draft for review |
+| **Status** | Implemented (v1) |
 | **Owner** | Thu |
-| **Date** | 2026-12-05 |
-| **Scope** | Architecture only. Implementation sequencing, tuning values and benchmarks are out of scope for this document |
+| **Date** | 2026-12-06 |
+| **Scope** | Architecture and runtime contracts for the `cx` CLI/MCP bridge and `cxd` engine daemon |
 
 ---
 
 ## 1. Purpose
 
-Coding agents (Claude Code, Zed, `dsh`, …) spend much of their time and tokens exploring a codebase: they run `grep`, read files, follow imports, and repeat. Clef-Flash is a local service that answers one question for them in a single call:
+Coding agents (Claude Code, Zed, `dsh`, ...) spend much of their time and tokens exploring a codebase: they run `grep`, read files, follow imports, and repeat. `cx` is a local service that answers one question for them in a single call:
 
 > *Given this task, which code in this workspace matters, and how much of it do I need to see?*
 
 It returns exact code blocks read from disk, each marked as **full** (core logic to read or edit) or **skeleton** (signature and types only), within a token budget the agent chooses.
 
-Clef-Flash uses no generative model. Retrieval and structure come from deterministic code analysis (Tree-sitter, lexical search, code graphs, Git history). Relevance judgement comes from a local **decision model**, `Cloudflare/clef-flash` (9B), which scores candidates in a single prefill pass and never generates text.
+`cx` uses no generative model. Retrieval and structure come from deterministic code analysis (Tree-sitter, BM25S lexical search, code graphs, Git history). Relevance judgement comes from a local **decision model**, `Cloudflare/clef-flash` (9B), which scores candidates in a single prefill pass and never generates text.
 
 ---
 
@@ -90,8 +90,8 @@ flowchart LR
     Dev([Developer])
     Agent[Coding Agents<br/>Claude Code / Zed / dsh<br/>one or more sessions]
     subgraph CF[Clef-Flash]
-        BR[clef-flash mcp<br/>bridge, per session]
-        ENG[clef-flashd<br/>engine daemon, per machine]
+        BR[cx mcp<br/>bridge, per session]
+        ENG[cxd<br/>engine daemon, per machine]
     end
     DM[(Decision Model Daemon<br/>clef-flash 9B)]
     FS[(Workspace files<br/>and Git repository)]
@@ -104,10 +104,10 @@ flowchart LR
     Agent -->|edits files| FS
 ```
 
-- **Coding agents:** ask for context and later edit files with their own tools. Each session spawns its own `clef-flash mcp` subprocess.
-- **`clef-flash mcp` (bridge):** a thin stdio ↔ Unix-socket forwarder. Holds no index and no state.
-- **`clef-flashd` (engine daemon):** the only process that indexes, retrieves, scores and assembles context. One per machine, shared by every session and worktree. Read-only towards the workspace.
-- **Decision model daemon:** a separate local inference process (Ollama, SGLang or vLLM), used only by `clef-flashd`.
+- **Coding agents:** ask for context and later edit files with their own tools. Each session spawns its own `cx mcp` subprocess.
+- **`cx mcp` (bridge):** a thin stdio ↔ Unix-socket forwarder. Holds no index and no state.
+- **`cxd` (engine daemon):** the only process that indexes, retrieves, scores and assembles context. One per machine, shared by every session and worktree. Read-only towards the workspace.
+- **Decision model daemon:** a separate local inference process (Ollama, SGLang or vLLM), used only by `cxd`.
 - **Workspace:** one or more Git worktrees of a repository.
 
 ---
@@ -118,16 +118,16 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    subgraph S1[clef-flash mcp · per session]
+    subgraph S1[cx mcp · per session]
         MB1[MCP Bridge]
     end
-    subgraph S2[clef-flash mcp · per session]
+    subgraph S2[cx mcp · per session]
         MB2[MCP Bridge]
     end
     MB1 -->|Unix socket| GW
     MB2 -->|Unix socket| GW
 
-    subgraph CF[clef-flashd · one per machine]
+    subgraph CF[cxd · one per machine]
         GW[MCP Gateway]
         SM[Session and Workspace Manager]
         SCH[Request Scheduler]
@@ -162,20 +162,20 @@ flowchart TB
 
 | Component | Process | Responsibility | Owns |
 |---|---|---|---|
-| **MCP Bridge** | `clef-flash mcp` | Forwards MCP JSON-RPC between stdio and the daemon socket without interpreting it; ensures the daemon is running and compatible; reconnects and retries idempotent requests after a daemon restart | Protocol version handshake, daemon start lock |
-| **MCP Gateway** | `clef-flashd` | Accepts socket connections, exposes the MCP tools, validates input and `workspace_root`, serialises responses | Tool schemas, workspace allowlist |
-| **Session & Workspace Manager** | `clef-flashd` | Tracks connected sessions and the worktrees each one uses; starts indexing and watching a worktree on first use; reference-counts worktrees and evicts their per-worktree state after an idle period; exits the daemon when no session has been connected for a configured time | Session registry, worktree reference counts |
-| **Request Scheduler** | `clef-flashd` | Assigns each request a deadline; queues access to the decision model **for the whole machine**; decides between full and degraded handling; caches recent results across sessions; sends model warm-up requests | Request queue, deadlines, result cache |
-| **Query Normalizer** | `clef-flashd` | Turns structured input into retrieval terms: identifier splitting, stop-word removal, abbreviation expansion, scope boosts | Abbreviation dictionary |
-| **Workspace Indexer** | `clef-flashd` | Watches files (one watcher per worktree, however many sessions use it), parses them into blocks, computes hashes, extracts graph edges and metadata, mines Git history | Parser and chunker plug-ins |
-| **Index Store** | `clef-flashd` | Holds blocks, lexical index, code graph and history signals in the daemon's memory; shares immutable data across worktrees | All index data |
-| **Candidate Retriever** | `clef-flashd` | Runs retrieval signals, fuses their rankings, applies pinning and bypass rules, emits a bounded candidate set | Retriever plug-ins, fusion weights |
-| **Relevance Engine** | `clef-flashd` | Builds model inputs, runs coarse-to-fine scoring, converts probabilities into levels, decides whether a retry is worth the remaining time | Scoring strategy, prompt formats |
-| **Context Assembler** | `clef-flashd` | Adds related definitions and DI implementations, packs blocks into the token budget, reads final content from disk | Packing policy |
-| **Symbol Resolver** | `clef-flashd` | Locates the current version of a block by ID, detects changes, re-locates moved blocks | Matching policy |
-| **Decision Model Port** | `clef-flashd` | Backend-neutral interface to the decision model; adapters per runtime | Runtime adapters |
+| **MCP Bridge** | `cx mcp` | Forwards MCP JSON-RPC between stdio and the daemon socket without interpreting it; ensures the daemon is running and compatible; reconnects and retries idempotent requests after a daemon restart | Protocol version handshake, daemon start lock |
+| **MCP Gateway** | `cxd` | Accepts socket connections, exposes the MCP tools, validates input and `workspace_root`, serialises responses | Tool schemas, workspace allowlist |
+| **Session & Workspace Manager** | `cxd` | Tracks connected sessions and the worktrees each one uses; starts indexing and watching a worktree on first use; reference-counts worktrees and evicts their per-worktree state after an idle period; exits the daemon when no session has been connected for a configured time | Session registry, worktree reference counts |
+| **Request Scheduler** | `cxd` | Assigns each request a deadline; queues access to the decision model **for the whole machine**; decides between full and degraded handling; caches recent results across sessions; sends model warm-up requests | Request queue, deadlines, result cache |
+| **Query Normalizer** | `cxd` | Turns structured input into retrieval terms: identifier splitting, stop-word removal, abbreviation expansion, scope boosts | Abbreviation dictionary |
+| **Workspace Indexer** | `cxd` | Watches files (one watcher per worktree, however many sessions use it), parses them into blocks, computes hashes, extracts graph edges and metadata, mines Git history | Parser and chunker plug-ins |
+| **Index Store** | `cxd` | Holds blocks, lexical index, code graph and history signals in the daemon's memory; shares immutable data across worktrees | All index data |
+| **Candidate Retriever** | `cxd` | Runs retrieval signals, fuses their rankings, applies pinning and bypass rules, emits a bounded candidate set | Retriever plug-ins, fusion weights |
+| **Relevance Engine** | `cxd` | Builds model inputs, runs coarse-to-fine scoring, converts probabilities into levels, decides whether a retry is worth the remaining time | Scoring strategy, prompt formats |
+| **Context Assembler** | `cxd` | Adds related definitions and DI implementations, packs blocks into the token budget, reads final content from disk | Packing policy |
+| **Symbol Resolver** | `cxd` | Locates the current version of a block by ID, detects changes, re-locates moved blocks | Matching policy |
+| **Decision Model Port** | `cxd` | Backend-neutral interface to the decision model; adapters per runtime | Runtime adapters |
 
-All state lives in `clef-flashd`. The bridge is stateless, so any number of sessions can come and go without affecting the index, the queue or the cache.
+All state lives in `cxd`. The bridge is stateless, so any number of sessions can come and go without affecting the index, the queue or the cache.
 
 ---
 
@@ -229,19 +229,19 @@ IDs with a `#sig_hash` or `#ord` disambiguator are `positional`: they can change
 
 ### 7.4. Index Store Contents
 
-All structures below live in the memory of `clef-flashd`, so there is exactly one copy per machine regardless of how many sessions are open. No cross-process sharing, locking or IPC over index data is needed.
+All structures below live in the memory of `cxd`, so there is exactly one copy per machine regardless of how many sessions are open. No cross-process sharing, locking or IPC over index data is needed.
 
 | Structure | Scope | Notes |
 |---|---|---|
 | **Block store** | Shared, content-addressed by Git blob hash (or `file_hash` for untracked files) | Identical files in different worktrees share parsed blocks |
-| **Lexical index** | Base index per commit tree (shared) + delta per worktree | Delta holds recently changed files; tombstones mask deleted or renamed blocks |
+| **Lexical index** | Base index per commit tree (shared) + delta per worktree | Eager **BM25S** CSC sparse matrix (Lù 2024); delta holds recently changed files with corpus-aware IDF; tombstones mask deleted or renamed blocks |
 | **Code graph** | Per worktree, derived from blocks | Import edges, call sites, `interface → implementations`, DI bindings, module centrality |
 | **History signals** | Per repository | Co-change between files from Git history, excluding bulk commits (formatting, renames, dependency updates); recent-edit set from the watcher |
 | **Path map** | Per worktree | `relative_path → blob hash` |
 
 ### 7.5. Indexing Exclusions
 Excluded files are invisible to every tool:
-- Paths matched by `.gitignore` and an optional `.clefignore`.
+- Paths matched by `.gitignore` and an optional `.cxignore`.
 - Secrets by default: `.env*`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `*.keystore`, `**/secrets/**`, `**/credentials*`.
 - Generated or vendored code: `node_modules/`, `vendor/`, `dist/`, `build/`, `target/`, lockfiles, minified files, source maps.
 - Binary files and files above a size limit.
@@ -250,7 +250,7 @@ Excluded files are invisible to every tool:
 
 ## 8. Runtime Views
 
-Views 8.1–8.4 run inside `clef-flashd`. The MCP Bridge forwards messages unchanged and is omitted from them; its own behaviour is shown in §8.5.
+Views 8.1–8.4 run inside `cxd`. The MCP Bridge forwards messages unchanged and is omitted from them; its own behaviour is shown in §8.5.
 
 ### 8.1. `explore_codebase`
 
@@ -376,9 +376,9 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     participant AG as Agent
-    participant BR as clef-flash mcp (bridge)
+    participant BR as cx mcp (bridge)
     participant LK as Start lock file
-    participant D as clef-flashd
+    participant D as cxd
     participant DM as Decision Model
 
     AG->>BR: spawn (stdio)
@@ -578,15 +578,15 @@ Errors are returned as MCP tool errors with a code and a message:
 | `PATH_OUTSIDE_ROOT` | Resolved path escapes the root |
 | `WORKSPACE_NOT_INDEXED` | First request for a workspace while indexing has not produced any blocks yet |
 | `INVALID_INPUT` | Schema violation |
-| `ENGINE_UNAVAILABLE` | Returned by the bridge when it cannot start or reach `clef-flashd` after one restart attempt |
+| `ENGINE_UNAVAILABLE` | Returned by the bridge when it cannot start or reach `cxd` after one restart attempt |
 
 Model problems are never errors; they produce degraded responses.
 
 ### 9.5. Bridge ↔ Daemon Protocol
 - **Transport:** Unix domain socket, newline-delimited JSON-RPC 2.0.
-- **Handshake:** the first message from the bridge is `clef/hello { protocol_version, bridge_version, client_name, pid }`; the daemon answers with its own versions and a `session_id`.
+- **Handshake:** the first message from the bridge is `cx/hello { protocol_version, bridge_version, client_name, pid }`; the daemon answers with its own versions and a `session_id`.
 - **Payload:** after the handshake, MCP messages are forwarded verbatim in both directions. The daemon is a complete MCP server; the bridge does not parse tool calls.
-- **Control messages** (bridge → daemon only): `clef/hello`, `clef/shutdown` (graceful restart for upgrades).
+- **Control messages** (bridge -> daemon only): `cx/hello`, `cx/status`, `cx/shutdown` (graceful restart for upgrades or CLI `cx shutdown`).
 
 ---
 
@@ -597,13 +597,13 @@ flowchart TB
     subgraph Mac[Developer Mac · Apple Silicon · 48 GB]
         subgraph A1[Agent session 1]
             CC1[Claude Code]
-            BR1[clef-flash mcp<br/>stdio bridge]
+            BR1[cx mcp<br/>stdio bridge]
         end
         subgraph A2[Agent session 2]
             CC2[Zed / dsh]
-            BR2[clef-flash mcp<br/>stdio bridge]
+            BR2[cx mcp<br/>stdio bridge]
         end
-        D[clef-flashd<br/>engine daemon<br/>index · watchers · scheduler · cache]
+        D[cxd<br/>engine daemon<br/>index · watchers · scheduler · cache]
         SOCK{{Unix socket<br/>0600, per user}}
         DMD[(Decision model daemon<br/>Ollama or SGLang/vLLM<br/>localhost)]
         WT1[(Worktree A)]
@@ -622,14 +622,14 @@ flowchart TB
 
 | Process | Instances | Lifetime | Holds |
 |---|---|---|---|
-| `clef-flash mcp` (bridge) | One per agent session | Spawned and killed by the agent | Nothing beyond the open connection |
-| `clef-flashd` (engine) | One per user per machine | Started on demand by the first bridge; exits after no sessions for a configured idle time | Index Store, watchers, scheduler queue, result cache, session registry |
+| `cx mcp` (bridge) | One per agent session | Spawned and killed by the agent | Nothing beyond the open connection |
+| `cxd` (engine) | One per user per machine | Started on demand by the first bridge; exits after no sessions for a configured idle time | Index Store, watchers, scheduler queue, result cache, session registry |
 | Decision model daemon | One per machine | Managed by its runtime (Ollama service, or a launch agent for SGLang/vLLM) | Model weights and KV cache |
 
-- **Warm restarts:** closing and reopening an agent session reconnects to the running `clef-flashd`; the index, watchers and cache are still warm.
-- **Model lifecycle:** the model loads once and unloads after an idle period. `clef-flashd` sends a warm-up request when a session connects and the model is unloaded; requests during loading take the degraded path.
+- **Warm restarts:** closing and reopening an agent session reconnects to the running `cxd`; the index, watchers and cache are still warm.
+- **Model lifecycle:** the model loads once and unloads after an idle period. `cxd` sends a warm-up request when a session connects and the model is unloaded; requests during loading take the degraded path.
 - **Memory:** dominated by the model weights (about 18 GB in bf16) plus a small KV cache for short states. Index memory scales with repository size and exists once per machine; per-worktree state is evicted when a worktree has been unused for a while.
-- **Socket location:** a per-user runtime directory (for example `$TMPDIR/clef-flash-$UID/clef-flashd.sock` on macOS), with the start lock file next to it.
+- **Socket location:** a per-user runtime directory (for example `$TMPDIR/cx-$UID/cxd.sock` on macOS), with the start lock file next to it.
 
 **Configuration** (single file, read at start):
 
@@ -652,7 +652,7 @@ limits:
   client_max_output_tokens: 20000   # keep below the client's MCP output limit
   max_concurrent_model_requests: 1
 index:
-  extra_ignore_file: .clefignore
+  extra_ignore_file: .cxignore
   max_file_bytes: 1048576
 ```
 
@@ -668,7 +668,7 @@ index:
 - The engine does not listen on any TCP port.
 
 ### 11.2. Concurrency and Consistency
-- **Model access** is serialised through a single, machine-wide queue in `clef-flashd`, so requests from all sessions are ordered against each other. Each request carries a deadline; if the expected wait plus its own scoring would exceed it, the request takes the degraded path instead of waiting.
+- **Model access** is serialised through a single, machine-wide queue in `cxd`, so requests from all sessions are ordered against each other. Each request carries a deadline; if the expected wait plus its own scoring would exceed it, the request takes the degraded path instead of waiting.
 - **Result cache:** shared by all sessions. Identical requests against the same index version within a short window return the cached response, even if they come from different agents.
 - **One watcher per worktree:** sessions on the same worktree share one watcher and one delta, so they always see the same index version.
 - **Index updates** are copy-on-write per worktree delta; a request sees one consistent index version, reported as `index_version`.
@@ -724,7 +724,7 @@ The design rests on assumptions A1–A4 (§4.3). Each has a measurement that con
 | **A3 recall** | Share of ground-truth blocks in the candidate set, with and without exact symbols in the query | Add an embedding retriever to fusion; adjust signal weights |
 | **A4 attribution** | Agreement of block levels when block order and ID format are shuffled | Smaller states per request; stronger delimiters |
 
-**End-to-end value** is checked against agent-native exploration (for example Claude Code with its Explore subagent and `grep`/`read`) on tasks taken from real repository history: agent turns and tokens until the first edit, wall-clock time, and task success. Clef-Flash is worth adopting only if it reduces turns or tokens without lowering task success.
+**End-to-end value** is checked against agent-native exploration (for example Claude Code with its Explore subagent and `grep`/`read`) on tasks taken from real repository history: agent turns and tokens until the first edit, wall-clock time, and task success. `cx` is worth adopting only if it reduces turns or tokens without lowering task success.
 
 ---
 
@@ -741,7 +741,7 @@ The design rests on assumptions A1–A4 (§4.3). Each has a measurement that con
 | Engine daemon crashes | All sessions lose context service at once | Bridge restarts the daemon and retries once; read-only requests are safe to retry; requests answered from a warming index until rebuilt |
 | Stale daemon after an upgrade | Old engine serves new bridges | Protocol version handshake; graceful restart on mismatch |
 | Two bridges start simultaneously | Two daemons competing for the socket | Start lock with re-check after acquiring it |
-| Index includes sensitive files | Secrets exposed to agents | Default exclusions; `.gitignore` / `.clefignore`; allowlisted roots |
+| Index includes sensitive files | Secrets exposed to agents | Default exclusions; `.gitignore` / `.cxignore`; allowlisted roots |
 | Large monorepos exceed in-memory index capacity | Memory pressure; slow rebuilds | Content-addressed sharing; persisted base index; native indexer if needed (open question) |
 
 ---
@@ -751,7 +751,7 @@ The design rests on assumptions A1–A4 (§4.3). Each has a measurement that con
 1. **Quantisation:** is a 4-bit or 8-bit build of `clef-flash` available for the chosen runtime, and how close is its judgement to bf16?
 2. **Language set:** confirm the initial five languages, or prioritise Kotlin/Swift for work repositories.
 3. **Index persistence:** memory-only, or persisted base index per commit for faster restarts?
-4. **Scale limit:** at what repository size should the indexer move from Python to a native implementation (e.g. Rust with Tantivy)?
+4. **Scale limit:** at what repository size should the Rust BM25S in-memory index persist or shard base commit trees on disk?
 5. **Hub modules:** keep the `hub` signal for architecture tasks, or drop it if it adds noise in practice?
-6. **Daemon start-up:** keep on-demand start by the bridge only, or also offer a `launchd` agent so `clef-flashd` is warm at login?
+6. **Daemon start-up:** keep on-demand start by the bridge only, or also offer a `launchd` agent so `cxd` is warm at login?
 7. **HTTP transport:** additionally expose MCP over a local HTTP transport for clients that support it, so they can skip the bridge? (Would need origin checks and a token, see AD-10.)
