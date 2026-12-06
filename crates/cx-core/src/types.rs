@@ -278,3 +278,56 @@ pub struct ResolveSymbolOutput {
     pub content: Option<String>,
     pub candidates: Option<Vec<AmbiguousCandidate>>,
 }
+
+/// Input parameters for optional `workspace_overview`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceOverviewInput {
+    pub workspace_root: String,
+    #[serde(default = "default_overview_max_depth")]
+    pub max_depth: usize,
+    #[serde(default = "default_overview_max_entries")]
+    pub max_entries: usize,
+}
+
+fn default_overview_max_depth() -> usize {
+    2
+}
+
+fn default_overview_max_entries() -> usize {
+    40
+}
+
+impl WorkspaceOverviewInput {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.workspace_root.trim().is_empty() {
+            return Err("workspace_root must not be empty".to_string());
+        }
+        if self.max_depth == 0 || self.max_depth > 6 {
+            return Err("max_depth must be between 1 and 6".to_string());
+        }
+        if self.max_entries == 0 || self.max_entries > 200 {
+            return Err("max_entries must be between 1 and 200".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Per-directory summary in `WorkspaceOverviewOutput`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectorySummary {
+    pub path: String,
+    pub files: usize,
+    pub blocks: usize,
+    pub top_symbols: Vec<String>,
+}
+
+/// Output of `workspace_overview`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceOverviewOutput {
+    pub index_version: String,
+    pub total_files: usize,
+    pub total_blocks: usize,
+    pub languages: std::collections::BTreeMap<String, usize>,
+    pub hub_files: Vec<String>,
+    pub directories: Vec<DirectorySummary>,
+}

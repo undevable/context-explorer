@@ -108,13 +108,14 @@ pub fn mcp_tool_error(code: &str, message: &str) -> Value {
     })
 }
 
-/// Canonical MCP tool schemas for `explore_codebase` (§9.1) and `resolve_symbol` (§9.2).
+/// Canonical MCP tool schemas for `explore_codebase` (§9.1), `resolve_symbol` (§9.2),
+/// and optional `workspace_overview`.
 pub fn mcp_tools_list() -> Value {
     json!({
         "tools": [
             {
                 "name": "explore_codebase",
-                "description": "Find the code relevant to a task in this workspace. Returns full bodies for core logic and signatures for related code, read directly from disk. Put exact identifiers you already know in `keywords_or_symbols`. Use `resolve_symbol` to get the current version of a block, to expand a skeleton, or after an edit fails.",
+                "description": "Primary entry point for all code tasks. Find the code relevant to a task in this workspace in a single call without needing to list files or know paths beforehand. Returns full bodies for core logic and signatures for related code, read directly from disk. Put exact identifiers you already know in `keywords_or_symbols`. Use `resolve_symbol` to get the current version of a block, to expand a skeleton, or after an edit fails.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["intent", "workspace_root"],
@@ -165,6 +166,34 @@ pub fn mcp_tools_list() -> Value {
                         "symbol_id": { "type": "string" },
                         "block_hash": { "type": "string" },
                         "include_content": { "type": "boolean", "default": true }
+                    }
+                }
+            },
+            {
+                "name": "workspace_overview",
+                "description": "Optional high-level repository map (directories, file/block counts, languages, hub files). Do NOT call this before explore_codebase for normal bugfix, feature, refactor, or explain tasks - explore_codebase already locates relevant code in a single call without needing scope_hints. Only use workspace_overview when the user explicitly asks for overall repository structure/architecture, or after explore_codebase returns low_confidence_hint in a large monorepo.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["workspace_root"],
+                    "properties": {
+                        "workspace_root": {
+                            "type": "string",
+                            "description": "Absolute path of the repository or worktree root."
+                        },
+                        "max_depth": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 6,
+                            "default": 2,
+                            "description": "Maximum directory depth to group files into."
+                        },
+                        "max_entries": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 200,
+                            "default": 40,
+                            "description": "Maximum number of directory summaries to return."
+                        }
                     }
                 }
             }

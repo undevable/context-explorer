@@ -2,7 +2,7 @@ use cx_core::protocol::{
     mcp_tool_error, mcp_tool_ok, mcp_tools_list, HelloParams, HelloResult, JsonRpcRequest,
     JsonRpcResponse, MCP_PROTOCOL_VERSION, PROTOCOL_VERSION,
 };
-use cx_core::types::{ExploreCodebaseInput, ResolveSymbolInput};
+use cx_core::types::{ExploreCodebaseInput, ResolveSymbolInput, WorkspaceOverviewInput};
 use cx_engine::scheduler::EngineService;
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
@@ -281,6 +281,24 @@ async fn handle_tool_call(
             Err(e) => JsonRpcResponse::ok(
                 id,
                 mcp_tool_error("INVALID_INPUT", &format!("invalid resolve_symbol arguments: {e}")),
+            ),
+        },
+        "workspace_overview" => match serde_json::from_value::<WorkspaceOverviewInput>(arguments) {
+            Ok(input) => match service.workspace_overview(session_id, input).await {
+                Ok(out) => {
+                    let val = serde_json::to_value(out).unwrap_or_else(|_| json!({}));
+                    JsonRpcResponse::ok(id, mcp_tool_ok(&val))
+                }
+                Err(err) => {
+                    JsonRpcResponse::ok(id, mcp_tool_error(err.code(), &err.to_string()))
+                }
+            },
+            Err(e) => JsonRpcResponse::ok(
+                id,
+                mcp_tool_error(
+                    "INVALID_INPUT",
+                    &format!("invalid workspace_overview arguments: {e}"),
+                ),
             ),
         },
         other => JsonRpcResponse::ok(

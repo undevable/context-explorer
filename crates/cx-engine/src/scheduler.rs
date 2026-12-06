@@ -9,14 +9,15 @@ use cx_core::config::Config;
 use cx_core::metrics::Metrics;
 use cx_core::security::{validate_workspace_root, CxError};
 use cx_core::types::{
-    DegradedReason, ExploreCodebaseInput, ExploreCodebaseOutput, ExploreStats, IndexState,
-    ResolveSymbolInput, ResolveSymbolOutput,
+    DegradedReason, DirectorySummary, ExploreCodebaseInput, ExploreCodebaseOutput, ExploreStats,
+    IndexState, ResolveSymbolInput, ResolveSymbolOutput, WorkspaceOverviewInput,
+    WorkspaceOverviewOutput,
 };
 use cx_index::indexer::WorkspaceIndexer;
 use cx_index::store::IndexStore;
 use dashmap::DashMap;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -408,6 +409,104 @@ impl EngineService {
         self.metrics.record_resolve(out.status);
         Ok(out)
     }
+
+    /// Execute optional `workspace_overview` (deterministic, zero model calls).
+    pub async fn workspace_overview(
+        &self,
+        session_id: Option<&str>,
+        input: WorkspaceOverviewInput,
+    ) -> Result<WorkspaceOverviewOutput, CxError> {
+        input.validate().map_err(CxError::InvalidInput)?;
+        let canonical_root =
+            validate_workspace_root(&input.workspace_root, &self.config.workspaces.allow)?;
+
+        if let Some(sid) = session_id {
+            if let Some(mut sess) = self.sessions.get_mut(sid) {
+                sess.workspaces.insert(canonical_root.clone());
+            }
+        }
+
+        let indexer = Arc::clone(&self.indexer);
+        let root_for_idx = canonical_root.clone();
+        let snapshot = tokio::task::spawn_blocking(move || {
+            indexer.ensure_indexed_sync(&root_for_idx)
+        })
+        .await
+        .map_err(|e| CxError::Internal(e.to_string()))?;
+
+        let mut languages: BTreeMap<String, usize> = BTreeMap::new();
+        let mut dir_files: HashMap<String, usize> = HashMap::new();
+        let mut dir_blocks: HashMap<String, usize> = HashMap::new();
+        let mut dir_syms: HashMap<String, Vec<String>> = HashMap::new();
+
+        for (rel_path, syms) in snapshot.file_to_symbols.iter() {
+            let ext = std::path::Path::new(rel_path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_else(|| "other".to_string());
+            *languages.entry(ext).or_insert(0) += 1;
+
+            let dir_key = directory_bucket(rel_path, input.max_depth);
+            *dir_files.entry(dir_key.clone()).or_insert(0) += 1;
+
+            let mut live_count = 0usize;
+            for sym_id in syms {
+                if let Some(b) = snapshot.block(sym_id) {
+                    live_count += 1;
+                    let entry = dir_syms.entry(dir_key.clone()).or_default();
+                    if entry.len() < 4 && !b.name.is_empty() && !entry.contains(&b.name) {
+                        entry.push(b.name.clone());
+                    }
+                }
+            }
+            *dir_blocks.entry(dir_key).or_insert(0) += live_count;
+        }
+
+        let mut directories: Vec<DirectorySummary> = dir_files
+            .into_iter()
+            .map(|(path, files)| {
+                let blocks = dir_blocks.get(&path).copied().unwrap_or(0);
+                let top_symbols = dir_syms.remove(&path).unwrap_or_default();
+                DirectorySummary {
+                    path,
+                    files,
+                    blocks,
+                    top_symbols,
+                }
+            })
+            .collect();
+        directories.sort_by(|a, b| b.blocks.cmp(&a.blocks).then_with(|| a.path.cmp(&b.path)));
+        directories.truncate(input.max_entries);
+
+        let mut hub_files: Vec<String> = snapshot.graph.hub_files.iter().cloned().collect();
+        hub_files.sort();
+
+        let total_blocks = snapshot
+            .blocks
+            .keys()
+            .filter(|id| !snapshot.tombstones.contains(*id))
+            .count();
+
+        Ok(WorkspaceOverviewOutput {
+            index_version: snapshot.index_version.clone(),
+            total_files: snapshot.file_to_symbols.len(),
+            total_blocks,
+            languages,
+            hub_files,
+            directories,
+        })
+    }
+}
+
+fn directory_bucket(rel_path: &str, max_depth: usize) -> String {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    if parts.len() <= 1 {
+        return ".".to_string();
+    }
+    let dir_parts = &parts[..parts.len() - 1];
+    let take = dir_parts.len().min(max_depth);
+    dir_parts[..take].join("/")
 }
 
 fn compute_cache_key(

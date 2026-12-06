@@ -111,9 +111,14 @@ async fn daemon_unix_socket_permissions_handshake_and_mcp_tools_roundtrip() {
     )
     .await;
     let list = tools.result.unwrap()["tools"].as_array().unwrap().clone();
-    assert_eq!(list.len(), 2);
+    assert_eq!(list.len(), 3);
     assert_eq!(list[0]["name"], "explore_codebase");
     assert_eq!(list[1]["name"], "resolve_symbol");
+    assert_eq!(list[2]["name"], "workspace_overview");
+    assert!(list[2]["description"]
+        .as_str()
+        .unwrap()
+        .contains("Do NOT call this before explore_codebase"));
 
     // 3. MCP `tools/call` -> `explore_codebase`
     let explore = rpc_call(
@@ -168,6 +173,29 @@ async fn daemon_unix_socket_permissions_handshake_and_mcp_tools_roundtrip() {
     .await;
     let res_r = resolve.result.unwrap();
     assert_eq!(res_r["isError"], false);
+
+    let overview = rpc_call(
+        &mut reader,
+        &mut wh,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "workspace_overview",
+                "arguments": {
+                    "workspace_root": ws.path().display().to_string()
+                }
+            }
+        }),
+    )
+    .await;
+    let ov_r = overview.result.unwrap();
+    assert_eq!(ov_r["isError"], false);
+    let ov_parsed: serde_json::Value =
+        serde_json::from_str(ov_r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ov_parsed["total_files"], 1);
+    assert_eq!(ov_parsed["directories"][0]["path"], "src");
 
     let status = rpc_call(
         &mut reader,

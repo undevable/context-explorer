@@ -833,3 +833,31 @@ while True:
 
     svc.lsp.shutdown_all().await;
 }
+
+#[tokio::test]
+async fn workspace_overview_excludes_secrets_and_summarizes_directories() {
+    use cx_core::types::WorkspaceOverviewInput;
+
+    let dir = setup_sample_workspace();
+    let cfg = make_config(dir.path());
+    let svc = EngineService::new(cfg);
+
+    let ov = svc
+        .workspace_overview(
+            None,
+            WorkspaceOverviewInput {
+                workspace_root: dir.path().display().to_string(),
+                max_depth: 2,
+                max_entries: 20,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(ov.total_files >= 8);
+    assert!(ov.total_blocks >= 8);
+    assert!(!ov
+        .directories
+        .iter()
+        .any(|d| d.path.contains("secrets") || d.path.contains("node_modules")));
+}
