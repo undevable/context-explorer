@@ -9,9 +9,12 @@ workspaces:
     - /Users/thu/worktrees
 
 model:
-  backend: ollama              # ollama | sglang | vllm | mock
-  url: http://127.0.0.1:11434
-  model: clef-flash:latest
+  backend: ollama              # ollama | cloudflare | remote | sglang | vllm | mock
+  url: http://127.0.0.1:11434  # or remote gateway URL (env: CX_MODEL_URL)
+  model: clef-flash:latest     # or @cf/cloudflare/clef-flash (env: CX_MODEL_NAME)
+  # api_key: null              # optional inline token (prefer CX_API_KEY or CLOUDFLARE_API_TOKEN)
+  # api_key_env: CX_API_KEY    # optional custom env var name holding the Bearer token
+  # account_id: null           # Cloudflare account ID (or env: CLOUDFLARE_ACCOUNT_ID)
   idle_unload: 15m
   warmup_on_start: true
 

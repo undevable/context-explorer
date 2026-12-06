@@ -663,3 +663,75 @@ async fn ollama_http_adapter_parses_valid_and_rejects_malformed_json() {
 
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn cloudflare_and_remote_adapters_send_bearer_auth_and_parse_envelopes() {
+    use cx_core::config::ModelConfig;
+    use cx_engine::model_port::{build_model_adapter, Question};
+    use std::collections::BTreeMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        for idx in 0..2 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            let body = if idx == 0 {
+                assert!(req_text.contains("authorization: bearer cf-test-token"));
+                r#"{"success":true,"result":{"answers":{"B00":{"type":"noul","noul":0.88}}}}"#
+            } else {
+                assert!(req_text.contains("authorization: bearer remote-test-key"));
+                r#"{"answers":{"B00":{"type":"noul","noul":0.77}}}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let mut qs = BTreeMap::new();
+    qs.insert(
+        "B00".to_string(),
+        Question::Noul {
+            instructions: "needed?".to_string(),
+        },
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+
+    let cf_cfg = ModelConfig {
+        backend: ModelBackend::Cloudflare,
+        url: format!("http://{addr}"),
+        model: "clef-flash:latest".into(),
+        api_key: Some("cf-test-token".into()),
+        account_id: Some("acct-1".into()),
+        ..Default::default()
+    };
+    let cf_adapter = build_model_adapter(&cf_cfg);
+    cf_adapter.warmup().await.unwrap();
+    let cf_ans = cf_adapter.score("[B00] fn a() [/B00]", &qs, deadline).await.unwrap();
+    assert!((cf_ans["B00"].prob("yes") - 0.88).abs() < 1e-4);
+
+    let remote_cfg = ModelConfig {
+        backend: ModelBackend::Remote,
+        url: format!("http://{addr}/v1/systemone"),
+        model: "clef-flash".into(),
+        api_key: Some("remote-test-key".into()),
+        ..Default::default()
+    };
+    let remote_adapter = build_model_adapter(&remote_cfg);
+    remote_adapter.warmup().await.unwrap();
+    let remote_ans = remote_adapter
+        .score("[B00] fn a() [/B00]", &qs, deadline)
+        .await
+        .unwrap();
+    assert!((remote_ans["B00"].prob("yes") - 0.77).abs() < 1e-4);
+
+    server.await.unwrap();
+}

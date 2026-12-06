@@ -82,19 +82,42 @@ pub trait DecisionModelPort: Send + Sync {
 
 /// Build the configured decision model adapter (§9.3, §10).
 pub fn build_model_adapter(cfg: &ModelConfig) -> Arc<dyn DecisionModelPort> {
+    let api_key = cfg.resolve_api_key();
     match cfg.backend {
-        ModelBackend::Ollama => Arc::new(OllamaAdapter::new(cfg.url.clone(), cfg.model.clone())),
-        ModelBackend::Sglang => Arc::new(OpenAiCompatScoreAdapter::new(
+        ModelBackend::Ollama => Arc::new(OllamaAdapter::with_api_key(
+            cfg.url.clone(),
+            cfg.model.clone(),
+            api_key,
+        )),
+        ModelBackend::Cloudflare => Arc::new(CloudflareWorkersAiAdapter::new(
+            cfg.url.clone(),
+            cfg.model.clone(),
+            cfg.resolve_account_id(),
+            api_key,
+        )),
+        ModelBackend::Remote => Arc::new(OpenAiCompatScoreAdapter::with_options(
             cfg.url.clone(),
             cfg.model.clone(),
             "/v1/systemone",
+            true,
+            api_key,
             true,
         )),
-        ModelBackend::Vllm => Arc::new(OpenAiCompatScoreAdapter::new(
+        ModelBackend::Sglang => Arc::new(OpenAiCompatScoreAdapter::with_options(
             cfg.url.clone(),
             cfg.model.clone(),
             "/v1/systemone",
             true,
+            api_key,
+            false,
+        )),
+        ModelBackend::Vllm => Arc::new(OpenAiCompatScoreAdapter::with_options(
+            cfg.url.clone(),
+            cfg.model.clone(),
+            "/v1/systemone",
+            true,
+            api_key,
+            false,
         )),
         ModelBackend::Mock => Arc::new(MockDecisionModel::default()),
     }
@@ -105,14 +128,20 @@ pub struct OllamaAdapter {
     client: reqwest::Client,
     base_url: String,
     model: String,
+    api_key: Option<String>,
 }
 
 impl OllamaAdapter {
     pub fn new(base_url: String, model: String) -> Self {
+        Self::with_api_key(base_url, model, None)
+    }
+
+    pub fn with_api_key(base_url: String, model: String, api_key: Option<String>) -> Self {
         Self {
             client: reqwest::Client::new(),
             base_url: base_url.trim_end_matches('/').to_string(),
             model,
+            api_key,
         }
     }
 }
@@ -151,11 +180,11 @@ impl DecisionModelPort for OllamaAdapter {
             "questions": q_json,
         });
 
-        let resp = self
-            .client
-            .post(&url)
-            .timeout(timeout)
-            .json(&body)
+        let mut req = self.client.post(&url).timeout(timeout).json(&body);
+        if let Some(key) = &self.api_key {
+            req = req.bearer_auth(key);
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| {
@@ -199,13 +228,15 @@ impl DecisionModelPort for OllamaAdapter {
     }
 }
 
-/// Adapter for SGLang / vLLM local decision-model endpoints (§9.3).
+/// Adapter for remote `/v1/systemone` gateways, SGLang, or vLLM endpoints (§9.3).
 pub struct OpenAiCompatScoreAdapter {
     client: reqwest::Client,
     base_url: String,
     model: String,
     endpoint: &'static str,
     supports_score: bool,
+    api_key: Option<String>,
+    is_remote: bool,
 }
 
 impl OpenAiCompatScoreAdapter {
@@ -215,12 +246,33 @@ impl OpenAiCompatScoreAdapter {
         endpoint: &'static str,
         supports_score: bool,
     ) -> Self {
+        Self::with_options(base_url, model, endpoint, supports_score, None, false)
+    }
+
+    pub fn with_options(
+        base_url: String,
+        model: String,
+        endpoint: &'static str,
+        supports_score: bool,
+        api_key: Option<String>,
+        is_remote: bool,
+    ) -> Self {
         Self {
             client: reqwest::Client::new(),
             base_url: base_url.trim_end_matches('/').to_string(),
             model,
             endpoint,
             supports_score,
+            api_key,
+            is_remote,
+        }
+    }
+
+    fn resolve_url(&self) -> String {
+        if self.is_remote && self.base_url.ends_with(self.endpoint) {
+            self.base_url.clone()
+        } else {
+            format!("{}{}", self.base_url, self.endpoint)
         }
     }
 }
@@ -246,7 +298,7 @@ impl DecisionModelPort for OpenAiCompatScoreAdapter {
             return Err(ModelError::Timeout);
         }
         let timeout = deadline.duration_since(now);
-        let url = format!("{}{}", self.base_url, self.endpoint);
+        let url = self.resolve_url();
 
         let q_json: serde_json::Map<String, serde_json::Value> = questions
             .iter()
@@ -259,11 +311,11 @@ impl DecisionModelPort for OpenAiCompatScoreAdapter {
             "questions": q_json,
         });
 
-        let resp = self
-            .client
-            .post(&url)
-            .timeout(timeout)
-            .json(&body)
+        let mut req = self.client.post(&url).timeout(timeout).json(&body);
+        if let Some(key) = &self.api_key {
+            req = req.bearer_auth(key);
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| {
@@ -293,6 +345,9 @@ impl DecisionModelPort for OpenAiCompatScoreAdapter {
     }
 
     async fn warmup(&self) -> Result<(), ModelError> {
+        if self.is_remote {
+            return Ok(());
+        }
         let mut qs = BTreeMap::new();
         qs.insert(
             "w".to_string(),
@@ -304,6 +359,136 @@ impl DecisionModelPort for OpenAiCompatScoreAdapter {
             .score("warmup", &qs, Instant::now() + Duration::from_secs(5))
             .await?;
         Ok(())
+    }
+}
+
+/// Cloudflare Workers AI adapter for `@cf/cloudflare/clef-flash` (§9.3).
+pub struct CloudflareWorkersAiAdapter {
+    client: reqwest::Client,
+    url: String,
+    model: String,
+    account_id: Option<String>,
+    api_key: Option<String>,
+}
+
+impl CloudflareWorkersAiAdapter {
+    pub fn new(
+        url: String,
+        model: String,
+        account_id: Option<String>,
+        api_key: Option<String>,
+    ) -> Self {
+        let resolved_model = if model == "clef-flash:latest" || model.trim().is_empty() {
+            "@cf/cloudflare/clef-flash".to_string()
+        } else {
+            model
+        };
+        Self {
+            client: reqwest::Client::new(),
+            url: url.trim_end_matches('/').to_string(),
+            model: resolved_model,
+            account_id,
+            api_key,
+        }
+    }
+
+    fn endpoint_url(&self) -> Result<String, ModelError> {
+        if self.url != "http://127.0.0.1:11434" && !self.url.is_empty() {
+            if self.url.contains("/ai/run/") {
+                return Ok(self.url.clone());
+            }
+            if let Some(acct) = &self.account_id {
+                return Ok(format!(
+                    "{}/client/v4/accounts/{}/ai/run/{}",
+                    self.url, acct, self.model
+                ));
+            }
+            return Ok(self.url.clone());
+        }
+        let acct = self.account_id.as_deref().ok_or_else(|| {
+            ModelError::Unavailable(
+                "missing Cloudflare account_id (set CLOUDFLARE_ACCOUNT_ID or model.account_id)"
+                    .to_string(),
+            )
+        })?;
+        Ok(format!(
+            "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{}",
+            acct, self.model
+        ))
+    }
+}
+
+#[async_trait]
+impl DecisionModelPort for CloudflareWorkersAiAdapter {
+    fn capabilities(&self) -> ModelCapabilities {
+        ModelCapabilities {
+            supports_score: true,
+            max_questions: 64,
+            context_window: 65_536,
+        }
+    }
+
+    async fn score(
+        &self,
+        state: &str,
+        questions: &BTreeMap<String, Question>,
+        deadline: Instant,
+    ) -> Result<HashMap<String, Answer>, ModelError> {
+        let now = Instant::now();
+        if deadline <= now {
+            return Err(ModelError::Timeout);
+        }
+        let api_key = self.api_key.as_deref().ok_or_else(|| {
+            ModelError::Unavailable(
+                "missing API key (set CLOUDFLARE_API_TOKEN, CX_API_KEY, or model.api_key)"
+                    .to_string(),
+            )
+        })?;
+        let url = self.endpoint_url()?;
+        let timeout = deadline.duration_since(now);
+
+        let q_json: serde_json::Map<String, serde_json::Value> = questions
+            .iter()
+            .map(|(k, q)| (k.clone(), question_to_wire(q)))
+            .collect();
+
+        let body = json!({
+            "state": state,
+            "questions": q_json,
+        });
+
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(api_key)
+            .timeout(timeout)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    ModelError::Timeout
+                } else {
+                    ModelError::Unavailable(e.to_string())
+                }
+            })?;
+
+        let status = resp.status();
+        if status.as_u16() == 503 {
+            return Err(ModelError::Loading("runtime returned 503".to_string()));
+        }
+        if !status.is_success() {
+            return Err(ModelError::Unavailable(format!("HTTP {status}")));
+        }
+
+        let val: serde_json::Value = resp.json().await.map_err(|e| {
+            if e.is_timeout() {
+                ModelError::Timeout
+            } else {
+                ModelError::Unavailable(e.to_string())
+            }
+        })?;
+        parse_answers(&val)
     }
 }
 
@@ -328,8 +513,14 @@ fn parse_answers(val: &serde_json::Value) -> Result<HashMap<String, Answer>, Mod
     let root = val
         .get("answers")
         .or_else(|| val.get("results"))
+        .or_else(|| {
+            val.get("result")
+                .and_then(|r| r.get("answers").or_else(|| r.get("results")))
+        })
         .ok_or_else(|| {
-            ModelError::Unavailable("missing 'answers' or 'results' field in model response".to_string())
+            ModelError::Unavailable(
+                "missing 'answers' or 'results' field in model response".to_string(),
+            )
         })?;
     let obj = root
         .as_object()

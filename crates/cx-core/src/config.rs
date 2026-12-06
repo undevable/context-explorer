@@ -62,6 +62,8 @@ pub struct WorkspacesConfig {
 pub enum ModelBackend {
     #[default]
     Ollama,
+    Cloudflare,
+    Remote,
     Sglang,
     Vllm,
     Mock,
@@ -75,6 +77,12 @@ pub struct ModelConfig {
     pub url: String,
     #[serde(default = "default_model_name")]
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
     #[serde(default = "default_idle_unload", with = "humantime_serde")]
     pub idle_unload: Duration,
     #[serde(default = "default_true")]
@@ -103,8 +111,76 @@ impl Default for ModelConfig {
             backend: ModelBackend::Ollama,
             url: default_model_url(),
             model: default_model_name(),
+            api_key: None,
+            api_key_env: None,
+            account_id: None,
             idle_unload: default_idle_unload(),
             warmup_on_start: true,
+        }
+    }
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+impl ModelConfig {
+    /// Resolve API key in priority order:
+    /// `CX_API_KEY` -> configured `api_key_env` -> `CLOUDFLARE_API_TOKEN` (for Cloudflare) -> `api_key`.
+    pub fn resolve_api_key(&self) -> Option<String> {
+        if let Some(k) = non_empty_env("CX_API_KEY") {
+            return Some(k);
+        }
+        if let Some(env_name) = &self.api_key_env {
+            if let Some(k) = non_empty_env(env_name) {
+                return Some(k);
+            }
+        }
+        if self.backend == ModelBackend::Cloudflare {
+            if let Some(k) = non_empty_env("CLOUDFLARE_API_TOKEN") {
+                return Some(k);
+            }
+        }
+        self.api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToString::to_string)
+    }
+
+    /// Resolve Cloudflare account ID (`CLOUDFLARE_ACCOUNT_ID` -> `account_id`).
+    pub fn resolve_account_id(&self) -> Option<String> {
+        if let Some(id) = non_empty_env("CLOUDFLARE_ACCOUNT_ID") {
+            return Some(id);
+        }
+        self.account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToString::to_string)
+    }
+
+    /// Apply optional `CX_MODEL_BACKEND`, `CX_MODEL_URL`, and `CX_MODEL_NAME` environment overrides.
+    pub fn apply_env_overrides(&mut self) {
+        if let Some(b) = non_empty_env("CX_MODEL_BACKEND") {
+            match b.to_ascii_lowercase().as_str() {
+                "ollama" => self.backend = ModelBackend::Ollama,
+                "cloudflare" => self.backend = ModelBackend::Cloudflare,
+                "remote" => self.backend = ModelBackend::Remote,
+                "sglang" => self.backend = ModelBackend::Sglang,
+                "vllm" => self.backend = ModelBackend::Vllm,
+                "mock" => self.backend = ModelBackend::Mock,
+                _ => {}
+            }
+        }
+        if let Some(u) = non_empty_env("CX_MODEL_URL") {
+            self.url = u;
+        }
+        if let Some(m) = non_empty_env("CX_MODEL_NAME") {
+            self.model = m;
         }
     }
 }
@@ -192,32 +268,32 @@ impl Config {
         }
     }
 
-    /// Load config from an explicit path, `$CX_CONFIG` (or `$CX_CONFIG`), or default path;
+    /// Load config from an explicit path, `$CX_CONFIG`, or default path;
     /// falls back to defaults only when no explicit path was given and default file does not exist.
     pub fn load(explicit: Option<&Path>) -> anyhow::Result<Self> {
         let explicit_env = std::env::var_os("CX_CONFIG")
             .filter(|v| !v.is_empty())
-            .or_else(|| std::env::var_os("CX_CONFIG").filter(|v| !v.is_empty()))
             .map(PathBuf::from);
         let explicit_path = explicit.map(PathBuf::from).or(explicit_env);
 
-        if let Some(path) = explicit_path {
+        let mut cfg = if let Some(path) = explicit_path {
             if !path.exists() {
                 anyhow::bail!("config file not found: {}", path.display());
             }
             let raw = std::fs::read_to_string(&path)?;
-            let cfg: Config = serde_yaml::from_str(&raw)?;
-            return Ok(cfg);
-        }
-
-        let path = Self::default_config_path();
-        if path.exists() {
-            let raw = std::fs::read_to_string(&path)?;
-            let cfg: Config = serde_yaml::from_str(&raw)?;
-            Ok(cfg)
+            serde_yaml::from_str(&raw)?
         } else {
-            Ok(Config::default())
-        }
+            let path = Self::default_config_path();
+            if path.exists() {
+                let raw = std::fs::read_to_string(&path)?;
+                serde_yaml::from_str(&raw)?
+            } else {
+                Config::default()
+            }
+        };
+
+        cfg.model.apply_env_overrides();
+        Ok(cfg)
     }
 
     /// Resolve the Unix domain socket path (§10: `$TMPDIR/cx-$UID/cxd.sock` when `auto`).
@@ -237,5 +313,31 @@ impl Config {
     pub fn start_lock_path(&self) -> PathBuf {
         let sock = self.resolved_socket_path();
         sock.with_file_name("cxd.lock")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_api_key_and_account_id_from_config_or_env() {
+        let mut cfg = ModelConfig {
+            backend: ModelBackend::Cloudflare,
+            api_key: Some("  inline-secret  ".into()),
+            api_key_env: Some("CX_TEST_CUSTOM_KEY".into()),
+            account_id: Some("acct-123".into()),
+            ..Default::default()
+        };
+        assert_eq!(cfg.resolve_api_key().as_deref(), Some("inline-secret"));
+        assert_eq!(cfg.resolve_account_id().as_deref(), Some("acct-123"));
+
+        std::env::set_var("CX_TEST_CUSTOM_KEY", "from-custom-env");
+        assert_eq!(cfg.resolve_api_key().as_deref(), Some("from-custom-env"));
+        std::env::remove_var("CX_TEST_CUSTOM_KEY");
+
+        cfg.api_key = None;
+        cfg.api_key_env = None;
+        assert_eq!(cfg.resolve_api_key(), None);
     }
 }
