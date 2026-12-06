@@ -86,7 +86,7 @@ fn default_model_url() -> String {
 }
 
 fn default_model_name() -> String {
-    "clef-flash:9b-mlx-bf16".to_string()
+    "clef-flash:latest".to_string()
 }
 
 fn default_idle_unload() -> Duration {

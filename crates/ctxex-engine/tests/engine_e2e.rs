@@ -624,7 +624,7 @@ async fn ollama_http_adapter_parses_valid_and_rejects_malformed_json() {
             let mut buf = [0u8; 4096];
             let _ = sock.read(&mut buf).await;
             let body = if idx == 0 {
-                r#"{"answers":{"B00":{"probabilities":{"yes":0.9,"no":0.1},"confidence":0.9}}}"#
+                r#"{"model":"clef-flash:latest","answers":{"B00":{"type":"noul","noul":0.9},"B01":{"type":"score","score":0.8,"legend":{"0":"drop","1":"skeleton","2":"full"},"probabilities":{"0":0.05,"1":0.15,"2":0.8},"confidence":0.8}}}"#
             } else {
                 r#"{"choices":[{"text":"unexpected"}]}"#
             };
@@ -637,7 +637,7 @@ async fn ollama_http_adapter_parses_valid_and_rejects_malformed_json() {
         }
     });
 
-    let adapter = OllamaAdapter::new(format!("http://{addr}"), "clef-flash:9b-mlx-bf16".into());
+    let adapter = OllamaAdapter::new(format!("http://{addr}"), "clef-flash:latest".into());
     let mut qs = BTreeMap::new();
     qs.insert(
         "B00".to_string(),
@@ -645,10 +645,18 @@ async fn ollama_http_adapter_parses_valid_and_rejects_malformed_json() {
             instructions: "needed?".to_string(),
         },
     );
+    qs.insert(
+        "B01".to_string(),
+        Question::Score {
+            instructions: "how much?".to_string(),
+            levels: vec!["drop".into(), "skeleton".into(), "full".into()],
+        },
+    );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
 
     let ok = adapter.score("[B00] fn a() [/B00]", &qs, deadline).await.unwrap();
     assert!((ok["B00"].prob("yes") - 0.9).abs() < 1e-4);
+    assert!((ok["B01"].prob("full") - 0.8).abs() < 1e-4);
 
     let err = adapter.score("[B00] fn a() [/B00]", &qs, deadline).await;
     assert!(err.is_err());

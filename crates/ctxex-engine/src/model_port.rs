@@ -319,7 +319,7 @@ fn question_to_wire(q: &Question) -> serde_json::Value {
         } => json!({
             "type": "score",
             "instructions": instructions,
-            "levels": levels,
+            "criteria": levels,
         }),
     }
 }
@@ -339,15 +339,27 @@ fn parse_answers(val: &serde_json::Value) -> Result<HashMap<String, Answer>, Mod
     for (qid, entry) in obj {
         let mut probs = HashMap::new();
         if let Some(p_obj) = entry.get("probabilities").and_then(|v| v.as_object()) {
+            let legend = entry.get("legend").and_then(|v| v.as_object());
             for (opt, pv) in p_obj {
                 if let Some(f) = pv.as_f64() {
-                    probs.insert(opt.clone(), f as f32);
+                    let val = f as f32;
+                    if let Some(label) = legend
+                        .and_then(|lg| lg.get(opt))
+                        .and_then(|v| v.as_str())
+                    {
+                        probs.insert(label.to_string(), val);
+                    }
+                    probs.entry(opt.clone()).or_insert(val);
                 }
             }
-        } else if let Some(yes_p) = entry.get("probability").and_then(|v| v.as_f64()) {
-            let y = yes_p as f32;
+        } else if let Some(noul_p) = entry.get("noul").and_then(|v| v.as_f64()) {
+            let y = (noul_p as f32).clamp(0.0, 1.0);
             probs.insert("yes".to_string(), y);
-            probs.insert("no".to_string(), (1.0 - y).max(0.0));
+            probs.insert("no".to_string(), (1.0 - y).clamp(0.0, 1.0));
+        } else if let Some(yes_p) = entry.get("probability").and_then(|v| v.as_f64()) {
+            let y = (yes_p as f32).clamp(0.0, 1.0);
+            probs.insert("yes".to_string(), y);
+            probs.insert("no".to_string(), (1.0 - y).clamp(0.0, 1.0));
         }
         if probs.is_empty() {
             return Err(ModelError::Unavailable(format!(

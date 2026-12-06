@@ -11,7 +11,7 @@ workspaces:
 model:
   backend: ollama              # ollama | sglang | vllm | mock
   url: http://127.0.0.1:11434
-  model: clef-flash:9b-mlx-bf16
+  model: clef-flash:latest
   idle_unload: 15m
   warmup_on_start: true
 
