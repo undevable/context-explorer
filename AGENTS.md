@@ -6,7 +6,7 @@ Guide for coding agents and contributors working in this repository.
 
 `context-explorer` is a local code context engine for coding agents (Claude Code, Zed, `dsh`, ...). It answers *"Given this task, which code in this workspace matters, and how much of it do I need to see?"* in a single MCP call, returning exact code blocks read from disk as `full` or `skeleton` within a caller-supplied `token_budget`.
 
-- **CLI / MCP bridge binary:** `cx` (`cx mcp`, `cx status`, `cx shutdown`, `cx config-init`). Do **not** use `clef-flash` or `ctxex` as a CLI, binary, config path, or protocol name.
+- **CLI / MCP bridge binary:** `cx` (`cx mcp`, `cx status`, `cx shutdown`, `cx config-init`). Do **not** use `clef-flash` or `cx` as a CLI, binary, config path, or protocol name.
 - **Engine daemon binary:** `cxd` (one per user per machine, started on demand by `cx mcp`).
 - **Config & runtime paths:**
   - Config file: `~/.config/cx/config.yaml` (override via `--config` or `CX_CONFIG`).
@@ -21,18 +21,18 @@ Full architecture specification: `docs/architecture.md`.
 
 | Crate | Binary / Role | Responsibilities |
 |---|---|---|
-| `crates/ctxex-core` | library | `Block` & `symbol_id` grammar, LF/indent-normalised `block_hash`, YAML `Config`, `workspaces.allow` + `realpath` confinement (`CtxexError`), default secret/generated exclusions, JSON-RPC 2.0 & MCP tool schemas, observability `Metrics`. |
-| `crates/ctxex-index` | library | Tree-sitter parsers (`CodeParser` plug-ins: Rust, TypeScript/TSX, JavaScript, Python, Go, Java), non-code chunkers (`NonCodeChunker` plug-ins: Markdown, YAML/JSON/TOML, SQL, Dockerfile, overlapping line windows), content-addressed `IndexStore`, **BM25S** eager CSC sparse lexical index (base + worktree delta + tombstones), `CodeGraph` (imports, calls, `interface → impls`, DI bindings, hub centrality), Git co-change & rename miner, debounced per-worktree `notify` file watcher. |
-| `crates/ctxex-engine` | library | `QueryNormalizer`, `CandidateRetriever` (pluggable `RetrieverSignal`s + weighted RRF + soft scope boosts + exact-symbol pinning + body-match bypass), `DecisionModelPort` (Ollama `/v1/systemone`, SGLang, vLLM, `MockDecisionModel`), `RelevanceEngine` (coarse-to-fine scoring, 64-question cap, `[B00]…[/B00]` delimiters, keyword-centred windows, two-`noul` fallback, one-shot query widening, `low_confidence_hint`), `ContextAssembler` (related defs, non-destructive DI groups, conservative budget packing, exact disk reads), `SymbolResolver`, and `EngineService` (deadline-aware machine-wide model queue, degraded fallback, shared result cache, session & worktree lifecycle). |
-| `crates/ctxex-daemon` | `cxd` | Unix domain socket server (`0700` dir, `0600` socket, peer UID check via `peer_cred()`), `cx/hello` / `cx/status` / `cx/shutdown`, full MCP JSON-RPC 2.0 server (`initialize`, `ping`, `tools/list`, `tools/call`), idle worktree eviction and idle daemon exit. |
-| `crates/ctxex-cli` | `cx` | Stateless `cx mcp` stdio <-> Unix-socket bridge (exclusive start lock `fs2::FileExt`, double-check connect, detached `cxd` spawn, protocol version handshake, graceful upgrade restart, single crash retry, `ENGINE_UNAVAILABLE` fallback), plus `status`, `shutdown`, `config-init`. |
+| `crates/cx-core` | library | `Block` & `symbol_id` grammar, LF/indent-normalised `block_hash`, YAML `Config`, `workspaces.allow` + `realpath` confinement (`CxError`), default secret/generated exclusions, JSON-RPC 2.0 & MCP tool schemas, observability `Metrics`. |
+| `crates/cx-index` | library | Tree-sitter parsers (`CodeParser` plug-ins: Rust, TypeScript/TSX, JavaScript, Python, Go, Java), non-code chunkers (`NonCodeChunker` plug-ins: Markdown, YAML/JSON/TOML, SQL, Dockerfile, overlapping line windows), content-addressed `IndexStore`, **BM25S** eager CSC sparse lexical index (base + worktree delta + tombstones), `CodeGraph` (imports, calls, `interface → impls`, DI bindings, hub centrality), Git co-change & rename miner, debounced per-worktree `notify` file watcher. |
+| `crates/cx-engine` | library | `QueryNormalizer`, `CandidateRetriever` (pluggable `RetrieverSignal`s + weighted RRF + soft scope boosts + exact-symbol pinning + body-match bypass), `DecisionModelPort` (Ollama `/v1/systemone`, SGLang, vLLM, `MockDecisionModel`), `RelevanceEngine` (coarse-to-fine scoring, 64-question cap, `[B00]…[/B00]` delimiters, keyword-centred windows, two-`noul` fallback, one-shot query widening, `low_confidence_hint`), `ContextAssembler` (related defs, non-destructive DI groups, conservative budget packing, exact disk reads), `SymbolResolver`, and `EngineService` (deadline-aware machine-wide model queue, degraded fallback, shared result cache, session & worktree lifecycle). |
+| `crates/cx-daemon` | `cxd` | Unix domain socket server (`0700` dir, `0600` socket, peer UID check via `peer_cred()`), `cx/hello` / `cx/status` / `cx/shutdown`, full MCP JSON-RPC 2.0 server (`initialize`, `ping`, `tools/list`, `tools/call`), idle worktree eviction and idle daemon exit. |
+| `crates/cx-cli` | `cx` | Stateless `cx mcp` stdio <-> Unix-socket bridge (exclusive start lock `fs2::FileExt`, double-check connect, detached `cxd` spawn, protocol version handshake, graceful upgrade restart, single crash retry, `ENGINE_UNAVAILABLE` fallback), plus `status`, `shutdown`, `config-init`. |
 
 ## 3. Core Design Invariants
 
 Preserve these invariants when making changes:
 
 1. **Zero hallucinated content:** Every byte of returned code is read directly from disk in `ContextAssembler` / `SymbolResolver`. The decision model only outputs option probabilities.
-2. **BM25S eager sparse lexical search (`crates/ctxex-index/src/lexical.rs`):**
+2. **BM25S eager sparse lexical search (`crates/cx-index/src/lexical.rs`):**
    - Uses BM25S (Lù 2024): field-weighted (`name > signature > doc > body`) BM25S scores (default `Bm25sMethod::Lucene`) are eagerly precomputed at index build/delta-update time (`LexicalIndex::compile()`) into a CSC sparse matrix (`vocab`, `indptr`, `indices`, `scores`, `body_scores`).
    - Query time (`search_layered`) does zero `ln` or division — only contiguous sparse slice gather + sum across base and delta while respecting `tombstones`, followed by `select_nth_unstable_by` top-k.
    - Always call `compile()` after mutating a `LexicalIndex` before publishing it into `WorktreeState`.
@@ -48,10 +48,10 @@ Preserve these invariants when making changes:
 
 ## 4. Extension Points
 
-- **Add a language:** Implement `CodeParser` in `crates/ctxex-index/src/parsers/` and register it in `ParserRegistry::new()`.
-- **Add a non-code format:** Implement `NonCodeChunker` in `crates/ctxex-index/src/chunkers/` and register it in `ChunkerRegistry::new()` (before `FallbackWindowChunker`).
-- **Add a retrieval signal:** Implement `RetrieverSignal` in `crates/ctxex-engine/src/retriever.rs` and register via `CandidateRetriever::register_signal()`.
-- **Add a decision model runtime:** Implement `DecisionModelPort` in `crates/ctxex-engine/src/model_port.rs` and wire it in `build_model_adapter()`.
+- **Add a language:** Implement `CodeParser` in `crates/cx-index/src/parsers/` and register it in `ParserRegistry::new()`.
+- **Add a non-code format:** Implement `NonCodeChunker` in `crates/cx-index/src/chunkers/` and register it in `ChunkerRegistry::new()` (before `FallbackWindowChunker`).
+- **Add a retrieval signal:** Implement `RetrieverSignal` in `crates/cx-engine/src/retriever.rs` and register via `CandidateRetriever::register_signal()`.
+- **Add a decision model runtime:** Implement `DecisionModelPort` in `crates/cx-engine/src/model_port.rs` and wire it in `build_model_adapter()`.
 
 ## 5. Build, Test & Verification
 
@@ -63,9 +63,9 @@ cargo build --workspace
 cargo test --workspace
 
 # Run specific E2E test suites
-cargo test -p ctxex-engine --test engine_e2e
-cargo test -p ctxex-daemon --test daemon_mcp_e2e
-cargo test -p ctxex-cli --test cli_bridge_e2e
+cargo test -p cx-engine --test engine_e2e
+cargo test -p cx-daemon --test daemon_mcp_e2e
+cargo test -p cx-cli --test cli_bridge_e2e
 ```
 
 After changing CLI/daemon protocol or MCP schemas, also verify the compiled `target/debug/cx mcp` binary against `target/debug/cxd` end-to-end over stdio.
