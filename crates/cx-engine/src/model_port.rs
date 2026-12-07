@@ -403,6 +403,12 @@ fn parse_answers(val: &serde_json::Value) -> Result<HashMap<String, Answer>, Mod
                         .and_then(|v| v.as_str())
                     {
                         probs.insert(label.to_string(), val);
+                        if let Some((prefix, _)) = label.split_once(':') {
+                            let short = prefix.trim();
+                            if !short.is_empty() {
+                                probs.insert(short.to_string(), val);
+                            }
+                        }
                     }
                     probs.entry(opt.clone()).or_insert(val);
                 }

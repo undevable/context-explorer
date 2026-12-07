@@ -175,7 +175,7 @@ fn render_dashboard(view: &DaemonStatusView, interval_ms: u64, once: bool) -> St
     } else {
         0.0
     };
-    let conf_score = (avg_conf / 0.75).clamp(0.0, 1.0);
+    let conf_score = (avg_conf / 0.55).clamp(0.0, 1.0);
 
     let savings_ratio = if m.total_baseline_tokens > 0 {
         1.0 - (m.total_returned_tokens as f64 / m.total_baseline_tokens as f64)
@@ -330,7 +330,7 @@ fn render_dashboard(view: &DaemonStatusView, interval_ms: u64, once: bool) -> St
             let (svr, svg, svb) = score_rgb(sav_score);
             let sav_str = fg_rgb(svr, svg, svb, &format!("{:>5.1}%", sav * 100.0));
 
-            let ev_conf = (ev.max_p_full as f64 / 0.75).clamp(0.0, 1.0);
+            let ev_conf = (ev.max_p_full as f64 / 0.55).clamp(0.0, 1.0);
             let (cvr, cvg, cvb) = score_rgb(ev_conf);
             let conf_str = fg_rgb(cvr, cvg, cvb, &format!("{:>5.2}", ev.max_p_full));
 

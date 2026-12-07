@@ -26,7 +26,7 @@ impl Default for ScoringThresholds {
             fine_full: 0.52,
             fine_skeleton: 0.25,
             low_confidence_max_p_full: 0.30,
-            max_fine_candidates: 24,
+            max_fine_candidates: 12,
             window_line_limit: 80,
         }
     }
@@ -453,7 +453,12 @@ fn build_fine_request<'a>(
                     instructions: format!(
                         "How much of block [{tag}] does the coding agent need for the task?"
                     ),
-                    levels: vec!["drop".into(), "skeleton".into(), "full".into()],
+                    levels: vec![
+                        "drop: unrelated to the task".into(),
+                        "skeleton: supporting context where signature or overview is enough".into(),
+                        "full: core implementation body needed to understand, explain, or edit"
+                            .into(),
+                    ],
                 },
             );
         } else {
