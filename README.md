@@ -27,3 +27,49 @@ cargo test --workspace
    ```
    See `config.example.yaml` for all options.
 2. Register `cx mcp` as an MCP stdio server in your agent client (Claude Code, Zed, etc.). The bridge starts `cxd` on demand.
+
+## Benchmarks (Token Savings & Accuracy)
+
+The `bench/` directory contains a zero-dependency benchmark harness (`bench/run_bench.py`) and ground-truth task suites (`bench/suites/*.json`) to evaluate both **context compression (token savings)** and **retrieval accuracy**.
+
+### Methodology
+
+Each task provides an engineering `intent`, `task_type`, and ground-truth `expected_symbols` / `expected_files`. `bench/run_bench.py` runs each task through `cx mcp` (`explore_codebase`) and compares it against two reproducible baselines on the same repository:
+
+1. **`grep+read` (realistic agent baseline):** Simulates a coding agent running keyword search over source files and reading the top-K matching files in full (`--grep-top-k 5`, `1 grep + 5 reads = 6 tool calls` vs `1` MCP call for `cx`).
+2. **`oracle_files` (lower-bound full-file baseline):** Assumes an omniscient agent already knew the exact `expected_files` and read them in full with zero wasted reads.
+
+**Metrics:**
+- **Symbol Recall (Any / Full):** Fraction of ground-truth symbols returned at any level (`full` or `skeleton`) and at `full` (immediately editable without a follow-up read).
+- **File Recall & MRR:** Fraction of ground-truth files covered, plus Mean Reciprocal Rank (`1 / rank`) of the first ground-truth symbol.
+- **Token Savings vs `grep+read` / `oracle`:** `1 - (cx_tokens / baseline_tokens)` using the same estimator as `cx` (`~3.3 chars/token`, or `--tokenizer tiktoken` if installed).
+- **Latency (avg / p95) & Degraded Rate:** Warm-index end-to-end latency per `explore_codebase` call (coarse + fine scoring + disk assembly).
+
+### Reference Results (`@cf/cloudflare/clef-flash`, release build, LSP off, `grep-top-k=5`)
+
+| Suite | Tasks | Sym Recall (Any / Full) | File Recall (`cx` vs `grep+read`) | MRR | Avg Tokens (`cx` vs `grep+read` / `oracle`) | Token Savings vs `grep+read` | Latency (avg / p95) | Degraded |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `context-explorer` (42 files, 124.6k tok) | 8 | 91.7% / 91.7% | 100.0% vs 100.0% | 1.00 | 3,094 vs 25,312 / 4,837 | **+87.8%** (+36.0% vs oracle) | 696ms / 918ms | 0.0% |
+| `sharkdp/fd` (25 files, 91.8k tok) | 5 | 100.0% / 92.9% | 90.9% vs 95.0% | 0.90 | 3,483 vs 55,396 / 12,159 | **+93.7%** (+71.4% vs oracle) | 739ms / 855ms | 0.0% |
+
+### Running the Benchmark
+
+```bash
+# Build release binaries first
+cargo build --release --workspace
+
+# Run all suites (bench/suites/*.json) against local Ollama
+python3 bench/run_bench.py
+
+# Run against a remote /v1/systemone gateway (e.g. Cloudflare Workers AI)
+CX_MODEL_BACKEND=remote \
+CX_MODEL_URL=https://your-gateway.workers.dev \
+CX_MODEL_NAME=clef-flash \
+CX_API_KEY=... \
+python3 bench/run_bench.py --deadline-ms 8000 --json-out /tmp/cx-bench.json
+
+# Run a single suite offline with the built-in MockDecisionModel (CI / smoke check)
+python3 bench/run_bench.py --backend mock --suite bench/suites/context_explorer.json
+```
+
+To benchmark your own repository, add a JSON file under `bench/suites/` specifying either `"workspace": "path/to/repo"` or `"repo_url": "https://..."` along with ground-truth `tasks`.

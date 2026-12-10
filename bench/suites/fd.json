@@ -1,0 +1,97 @@
+{
+  "name": "sharkdp-fd",
+  "description": "External public Rust repository benchmark (sharkdp/fd)",
+  "repo_url": "https://github.com/sharkdp/fd.git",
+  "tasks": [
+    {
+      "id": "FD-1",
+      "name": "Parallel directory traversal and result collection",
+      "input": {
+        "intent": "Explain how parallel directory traversal and walking works and how results are collected",
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "src/walk.rs::WorkerState::build_walker",
+        "src/walk.rs::WorkerState::spawn_senders"
+      ],
+      "expected_files": [
+        "src/walk.rs"
+      ]
+    },
+    {
+      "id": "FD-2",
+      "name": "Hidden files and .gitignore rules configuration",
+      "input": {
+        "intent": "Fix bug where hidden files or .gitignore rules are not respected during file search",
+        "task_type": "bugfix",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "src/main.rs::construct_config",
+        "src/config.rs::Config"
+      ],
+      "expected_files": [
+        "src/main.rs",
+        "src/config.rs",
+        "src/walk.rs"
+      ]
+    },
+    {
+      "id": "FD-3",
+      "name": "CLI flag for size and modification time filters",
+      "input": {
+        "intent": "Add a new CLI flag to filter files by size or modification time",
+        "task_type": "feature",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "src/main.rs::construct_config",
+        "src/main.rs::extract_time_constraints",
+        "src/filter/size.rs::SizeFilter::parse_opt",
+        "src/walk.rs::WorkerState::spawn_senders"
+      ],
+      "expected_files": [
+        "src/cli.rs",
+        "src/main.rs",
+        "src/filter/size.rs",
+        "src/walk.rs"
+      ]
+    },
+    {
+      "id": "FD-4",
+      "name": "-x / -X external command execution",
+      "input": {
+        "intent": "Inspect how -x / --exec and -X / --exec-batch execute external commands on matched paths",
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "src/exec/mod.rs::CommandTemplate::new",
+        "src/exec/mod.rs::CommandSet::execute",
+        "src/exec/job.rs::batch"
+      ],
+      "expected_files": [
+        "src/exec/mod.rs",
+        "src/exec/job.rs"
+      ]
+    },
+    {
+      "id": "FD-5",
+      "name": "Regex vs glob pattern compilation and matching",
+      "input": {
+        "intent": "Refactor how search patterns (regex vs glob) are compiled and matched against paths",
+        "task_type": "refactor",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "src/patterns.rs::build_patterns",
+        "src/patterns.rs::build_glob_matcher",
+        "src/patterns.rs::build_regex_matcher"
+      ],
+      "expected_files": [
+        "src/patterns.rs"
+      ]
+    }
+  ]
+}

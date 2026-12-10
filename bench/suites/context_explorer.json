@@ -1,0 +1,133 @@
+{
+  "name": "context-explorer",
+  "description": "Self-benchmark across 8 realistic engineering tasks in context-explorer",
+  "workspace": "self",
+  "tasks": [
+    {
+      "id": "CX-1",
+      "name": "QueueGuard cancellation leak (no keywords)",
+      "input": {
+        "intent": "Fix bug where cancelled explore_codebase requests leak queued_requests and permanently trigger QueueTimeout",
+        "task_type": "bugfix",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "crates/cx-engine/src/scheduler.rs::EngineService::explore_codebase"
+      ],
+      "expected_files": [
+        "crates/cx-engine/src/scheduler.rs"
+      ]
+    },
+    {
+      "id": "CX-2",
+      "name": "BM25S delta IDF parity (with keywords)",
+      "input": {
+        "intent": "Explain how BM25S delta index avoids IDF penalty compared to base index",
+        "keywords_or_symbols": ["compile_with_corpus_stats", "search_layered"],
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "crates/cx-index/src/lexical.rs::LexicalIndex::compile_with_corpus_stats",
+        "crates/cx-index/src/lexical.rs::LexicalIndex::search_layered"
+      ],
+      "expected_files": [
+        "crates/cx-index/src/lexical.rs"
+      ]
+    },
+    {
+      "id": "CX-3",
+      "name": "Secret exclusions case-insensitivity (scope_hints)",
+      "input": {
+        "intent": "Add a new secret exclusion pattern and ensure case-insensitive matching on macOS",
+        "scope_hints": ["crates/cx-core"],
+        "task_type": "feature",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "crates/cx-core/src/exclusions.rs::ExclusionFilter::is_excluded_path",
+        "crates/cx-core/src/exclusions.rs::build_globset"
+      ],
+      "expected_files": [
+        "crates/cx-core/src/exclusions.rs"
+      ]
+    },
+    {
+      "id": "CX-4",
+      "name": "Detached cxd spawn & ENGINE_UNAVAILABLE fallback",
+      "input": {
+        "intent": "Prevent cx mcp bridge from killing cxd when parent process group receives SIGINT and handle ENGINE_UNAVAILABLE fallback",
+        "task_type": "bugfix",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "crates/cx-cli/src/bridge.rs::ensure_daemon_started",
+        "crates/cx-cli/src/bridge.rs::run_mcp_bridge",
+        "crates/cx-cli/src/bridge.rs::emit_engine_unavailable"
+      ],
+      "expected_files": [
+        "crates/cx-cli/src/bridge.rs"
+      ]
+    },
+    {
+      "id": "CX-5",
+      "name": "Non-destructive DI disambiguation packing",
+      "input": {
+        "intent": "Change how non-destructive DI disambiguation packs interface implementations into token budget",
+        "task_type": "refactor",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "crates/cx-engine/src/assembler.rs::ContextAssembler::assemble_with_lsp"
+      ],
+      "expected_files": [
+        "crates/cx-engine/src/assembler.rs"
+      ]
+    },
+    {
+      "id": "CX-6",
+      "name": "Deadline-bounded LSP references enrichment",
+      "input": {
+        "intent": "Explain how LSP enrichment queries references and implementations within remaining request deadline",
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "crates/cx-engine/src/lsp.rs::LspManager::enrich_blocks"
+      ],
+      "expected_files": [
+        "crates/cx-engine/src/lsp.rs"
+      ]
+    },
+    {
+      "id": "CX-7",
+      "name": "Deterministic workspace_overview summary",
+      "input": {
+        "intent": "Inspect how workspace_overview aggregates directory counts, languages, and hub_files without calling the model",
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "crates/cx-engine/src/scheduler.rs::EngineService::workspace_overview"
+      ],
+      "expected_files": [
+        "crates/cx-engine/src/scheduler.rs"
+      ]
+    },
+    {
+      "id": "CX-8",
+      "name": "Live cx top TUI monitor polling cxd status",
+      "input": {
+        "intent": "Add a new KPI panel to the live cx top terminal monitor",
+        "task_type": "feature",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "crates/cx-cli/src/tui.rs::run_top"
+      ],
+      "expected_files": [
+        "crates/cx-cli/src/tui.rs"
+      ]
+    }
+  ]
+}
