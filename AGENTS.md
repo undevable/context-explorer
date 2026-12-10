@@ -6,7 +6,7 @@ Guide for coding agents and contributors working in this repository.
 
 `context-explorer` is a local code context engine for coding agents (Claude Code, Zed, `dsh`, ...). It answers *"Given this task, which code in this workspace matters, and how much of it do I need to see?"* in a single MCP call, returning exact code blocks read from disk as `full` or `skeleton` within a caller-supplied `token_budget`.
 
-- **CLI / MCP bridge binary:** `cx` (`cx mcp`, `cx status`, `cx shutdown`, `cx config-init`). Do **not** use `clef-flash` or `cx` as a CLI, binary, config path, or protocol name.
+- **CLI / MCP bridge binary:** `cx` (`cx mcp`, `cx status`, `cx shutdown`, `cx config-init`). Do **not** use `clef-flash` or `ctxex` as a CLI, binary, config path, or protocol name.
 - **Engine daemon binary:** `cxd` (one per user per machine, started on demand by `cx mcp`).
 - **Config & runtime paths:**
   - Config file: `~/.config/cx/config.yaml` (override via `--config` or `CX_CONFIG`).

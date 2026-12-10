@@ -1,7 +1,7 @@
 use crate::relevance::ScoredBlock;
 use cx_core::hash::{block_hash, estimate_tokens, file_hash};
 use cx_core::security::resolve_confined_path;
-use cx_core::types::{Block, Level, OutputBlock, Reason};
+use cx_core::types::{Block, BlockKind, Level, OutputBlock, Reason};
 use cx_index::store::WorktreeSnapshot;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -375,8 +375,11 @@ impl<'a> PackState<'a> {
         candidates.sort_by(|&a, &b| {
             let ba = &self.output_blocks[a];
             let bb = &self.output_blocks[b];
+            let a_is_code = !matches!(ba.kind, BlockKind::DocBlock | BlockKind::ConfigBlock);
+            let b_is_code = !matches!(bb.kind, BlockKind::DocBlock | BlockKind::ConfigBlock);
             bb.pinned
                 .cmp(&ba.pinned)
+                .then_with(|| b_is_code.cmp(&a_is_code))
                 .then_with(|| {
                     bb.p_full
                         .partial_cmp(&ba.p_full)

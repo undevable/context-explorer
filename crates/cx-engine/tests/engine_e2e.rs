@@ -861,3 +861,81 @@ async fn workspace_overview_excludes_secrets_and_summarizes_directories() {
         .iter()
         .any(|d| d.path.contains("secrets") || d.path.contains("node_modules")));
 }
+
+#[tokio::test]
+async fn body_bypass_excludes_non_code_and_caps_slots() {
+    use cx_core::types::BlockKind;
+    use cx_engine::normalizer::QueryNormalizer;
+    use cx_engine::retriever::{CandidateRetriever, MAX_BODY_BYPASS};
+
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::create_dir_all(dir.path().join("doc")).unwrap();
+
+    // Create many doc/manpage sections with heavy repetition of query terms.
+    let mut doc_body = String::new();
+    for i in 0..8 {
+        doc_body.push_str(&format!(
+            "## Section {i}\nThe gitignore hidden walker flag controls gitignore hidden files traversal.\n\n"
+        ));
+    }
+    fs::write(dir.path().join("doc/guide.md"), &doc_body).unwrap();
+    fs::write(
+        dir.path().join("doc/manual.1"),
+        "gitignore hidden files traversal\n".repeat(120),
+    )
+    .unwrap();
+
+    // Create background code so IDF for target terms is realistic (> 1.5).
+    let mut bg = String::new();
+    for i in 0..25 {
+        bg.push_str(&format!(
+            "pub fn unrelated_helper_{i}(x: i32) -> i32 {{ x + {i} }}\n"
+        ));
+    }
+    fs::write(dir.path().join("src/bg.rs"), &bg).unwrap();
+
+    // Create actual code functions.
+    let mut code = String::new();
+    for i in 0..6 {
+        code.push_str(&format!(
+            "pub fn walker_step_{i}(gitignore: bool, hidden: bool) -> bool {{ let traversal = gitignore && hidden; traversal }}\n"
+        ));
+    }
+    fs::write(dir.path().join("src/walk.rs"), &code).unwrap();
+
+    let cfg = make_config(dir.path());
+    let svc = EngineService::new(cfg);
+    let canonical = fs::canonicalize(dir.path()).unwrap();
+    let snap = svc.indexer.ensure_indexed_sync(&canonical);
+
+    let input = ExploreCodebaseInput {
+        workspace_root: dir.path().display().to_string(),
+        intent: "Fix bug where hidden files or gitignore rules are ignored during traversal".into(),
+        task_type: TaskType::Bugfix,
+        scope_hints: vec![],
+        keywords_or_symbols: vec![],
+        token_budget: 4000,
+    };
+    let q = QueryNormalizer::new().normalize(&input);
+    let cands = CandidateRetriever::new().retrieve(&q, TaskType::Bugfix, &snap, 64);
+
+    let bypasses: Vec<_> = cands.iter().filter(|c| c.body_bypass).collect();
+    assert!(
+        bypasses.len() <= MAX_BODY_BYPASS,
+        "body_bypass must be capped at {MAX_BODY_BYPASS}, got {}",
+        bypasses.len()
+    );
+    assert!(
+        !bypasses.is_empty(),
+        "expected code functions to qualify for body_bypass"
+    );
+    for c in &bypasses {
+        assert!(
+            !matches!(c.block.kind, BlockKind::DocBlock | BlockKind::ConfigBlock),
+            "non-code block {} ({:?}) must not bypass coarse pass",
+            c.block.symbol_id,
+            c.block.kind
+        );
+    }
+}

@@ -1,11 +1,11 @@
 use crate::normalizer::NormalizedQuery;
-use cx_core::types::{Block, BlockTag, Reason, TaskType};
+use cx_core::types::{Block, BlockKind, BlockTag, Reason, TaskType};
 use cx_index::store::WorktreeSnapshot;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_PINNED: usize = 8;
-pub const MAX_BODY_BYPASS: usize = 10;
+pub const MAX_BODY_BYPASS: usize = 4;
 
 /// Output candidate emitted by `CandidateRetriever` (§8.1).
 #[derive(Debug, Clone)]
@@ -220,7 +220,8 @@ impl CandidateRetriever {
             }
         }
 
-        // Body-match bypass (§8.1): strong lexical body match skips coarse pass, capped.
+        // Body-match bypass (§8.1): strong lexical body match on code blocks skips coarse pass,
+        // capped so coarse survivors always retain the majority of fine-pass slots.
         body_bypass_candidates.sort_by(|a, b| {
             b.1.partial_cmp(&a.1)
                 .unwrap_or(std::cmp::Ordering::Equal)
@@ -228,7 +229,21 @@ impl CandidateRetriever {
         });
         let bypass_ids: HashSet<String> = body_bypass_candidates
             .into_iter()
-            .filter(|(id, _)| !pinned_ids.contains(id))
+            .filter(|(id, _)| {
+                if pinned_ids.contains(id) {
+                    return false;
+                }
+                let Some(b) = snapshot.block(id) else {
+                    return false;
+                };
+                if matches!(b.kind, BlockKind::DocBlock | BlockKind::ConfigBlock) {
+                    return false;
+                }
+                if task_type != TaskType::Test && b.tags.contains(&BlockTag::Test) {
+                    return false;
+                }
+                true
+            })
             .take(MAX_BODY_BYPASS)
             .map(|(id, _)| {
                 reasons
@@ -254,13 +269,17 @@ impl CandidateRetriever {
             }
         }
 
-        // Demote test blocks slightly unless task_type == Test.
-        if task_type != TaskType::Test {
-            for (sym_id, sc) in scores.iter_mut() {
-                if let Some(b) = snapshot.block(sym_id) {
-                    if b.tags.contains(&BlockTag::Test) && !pinned_ids.contains(sym_id) {
-                        *sc *= 0.7;
-                    }
+        // Demote test blocks (unless task_type == Test) and unstructured doc/window chunks
+        // slightly so implementation code is not crowded out by manpages/changelogs/tests.
+        for (sym_id, sc) in scores.iter_mut() {
+            if pinned_ids.contains(sym_id) {
+                continue;
+            }
+            if let Some(b) = snapshot.block(sym_id) {
+                if task_type != TaskType::Test && b.tags.contains(&BlockTag::Test) {
+                    *sc *= 0.7;
+                } else if matches!(b.kind, BlockKind::DocBlock) {
+                    *sc *= 0.75;
                 }
             }
         }
