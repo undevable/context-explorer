@@ -89,7 +89,7 @@ These assumptions carry the design. Each must be verified on the target machine 
 flowchart LR
     Dev([Developer])
     Agent[Coding Agents<br/>Claude Code / Zed / dsh<br/>one or more sessions]
-    subgraph CF[Clef-Flash]
+    subgraph CF[cx]
         BR[cx mcp<br/>bridge, per session]
         ENG[cxd<br/>engine daemon, per machine]
     end

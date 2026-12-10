@@ -1,5 +1,14 @@
 # `cx` (`context-explorer`)
 
+[![Rust](https://img.shields.io/badge/rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](Cargo.toml)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20server-8A2BE2)](https://modelcontextprotocol.io/)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](#quick-start)
+[![Languages](https://img.shields.io/badge/languages-Rust%20%7C%20TS%2FJS%20%7C%20Python%20%7C%20Go%20%7C%20Java-success)](#workspace-layout)
+[![Lexical](https://img.shields.io/badge/lexical-BM25S-informational)](crates/cx-index/src/lexical.rs)
+[![Token savings](https://img.shields.io/badge/token%20savings-88%25--98%25%20vs%20grep%2Bread-brightgreen)](#benchmarks)
+[![Latency](https://img.shields.io/badge/avg%20latency-%3C1s-brightgreen)](#benchmarks)
+
 Local code context engine for coding agents (Claude Code, Zed, `dsh`, ...). Answers *"Given this task, which code in this workspace matters, and how much of it do I need to see?"* in a single MCP call, returning exact code blocks read from disk as `full` or `skeleton` within a token budget.
 
 See [docs/architecture.md](docs/architecture.md) for the v1 architecture design and [AGENTS.md](AGENTS.md) for the contributor/agent reference.
