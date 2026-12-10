@@ -1,7 +1,8 @@
 # `cx` (`context-explorer`)
 
 [![Rust](https://img.shields.io/badge/rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](Cargo.toml)
+[![CI](https://github.com/thuupx/context-explorer/actions/workflows/ci.yml/badge.svg)](https://github.com/thuupx/context-explorer/actions/workflows/ci.yml)
+[![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-red.svg)](LICENSE.md)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20server-8A2BE2)](https://modelcontextprotocol.io/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](#quick-start)
 [![Languages](https://img.shields.io/badge/languages-Rust%20%7C%20TS%2FJS%20%7C%20Python%20%7C%20Go%20%7C%20Java-success)](#workspace-layout)
@@ -85,3 +86,7 @@ python3 bench/run_bench.py --backend mock --suite bench/suites/context_explorer.
 ```
 
 To benchmark your own repository, add a JSON file under `bench/suites/` specifying either `"workspace": "path/to/repo"` or `"repo_url": "https://..."` along with ground-truth `tasks`.
+
+## License
+
+Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). Personal, research, educational, and other noncommercial use is permitted; commercial use requires a separate license from the author.
