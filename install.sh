@@ -3,10 +3,10 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/undevable/context-explorer/main/install.sh | sh
 #   ./install.sh --from-source              # build from a local checkout / fresh clone
-#   ./install.sh --version v0.1.0 --dir /usr/local/bin
+#   ./install.sh --version v1.0.0 --dir /usr/local/bin
 #   ./install.sh --uninstall
 #
-# Environment overrides: CX_VERSION, CX_INSTALL_DIR, CX_REPO, GITHUB_TOKEN (private repo / rate limits).
+# Environment overrides: CX_VERSION, CX_INSTALL_DIR, CX_REPO, GITHUB_TOKEN (private forks).
 set -eu
 
 REPO="${CX_REPO:-undevable/context-explorer}"
@@ -101,22 +101,38 @@ asset_url() { # asset_url <release.json> <asset-name>
     /"name":/ { gsub(/.*"name": *"|".*/, ""); if ($0 == name) { print url; exit } }'
 }
 
+# Follow github.com/<repo>/releases/latest to its tag without the rate-limited REST API.
+latest_tag() {
+  if has curl; then
+    final="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" || return 1
+  else
+    final="$(wget -q -S --spider "https://github.com/$REPO/releases/latest" 2>&1 | awk '/^ *[Ll]ocation:/ { url = $2; sub(/\r$/, "", url) } END { print url }')"
+  fi
+  case "$final" in */releases/tag/*) printf '%s\n' "${final##*/}" ;; *) return 1 ;; esac
+}
+
 install_from_release() {
   target="$(detect_target)"
-  if [ "$VERSION" = "latest" ]; then api="https://api.github.com/repos/$REPO/releases/latest"
-  else api="https://api.github.com/repos/$REPO/releases/tags/$VERSION"; fi
-
-  fetch "$api" "$TMP/release.json" "application/vnd.github+json" || return 1
-  tag="$(tr ',' '\n' < "$TMP/release.json" | awk '/"tag_name":/ { gsub(/.*"tag_name": *"|".*/, ""); print; exit }')"
-  [ -n "$tag" ] || return 1
-  archive="cx-$tag-$target.tar.gz"
-
-  url="$(asset_url "$TMP/release.json" "$archive")"
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    if [ "$VERSION" = "latest" ]; then api="https://api.github.com/repos/$REPO/releases/latest"
+    else api="https://api.github.com/repos/$REPO/releases/tags/$VERSION"; fi
+    fetch "$api" "$TMP/release.json" "application/vnd.github+json" || return 1
+    tag="$(tr ',' '\n' < "$TMP/release.json" | awk '/"tag_name":/ { gsub(/.*"tag_name": *"|".*/, ""); print; exit }')"
+    [ -n "$tag" ] || return 1
+    archive="cx-$tag-$target.tar.gz"
+    url="$(asset_url "$TMP/release.json" "$archive")"
+    sum_url="$(asset_url "$TMP/release.json" "$archive.sha256")"
+  else
+    if [ "$VERSION" = "latest" ]; then tag="$(latest_tag)" || return 1
+    else tag="$VERSION"; fi
+    archive="cx-$tag-$target.tar.gz"
+    url="https://github.com/$REPO/releases/download/$tag/$archive"
+    sum_url="$url.sha256"
+  fi
   [ -n "$url" ] || { warn "release $tag has no asset for $target"; return 1; }
   say "Downloading $archive ($tag)"
   fetch "$url" "$TMP/$archive" || return 1
 
-  sum_url="$(asset_url "$TMP/release.json" "$archive.sha256")"
   if [ -n "$sum_url" ] && fetch "$sum_url" "$TMP/$archive.sha256"; then
     expected="$(awk '{print $1}' "$TMP/$archive.sha256")"
     actual="$(sha256_of "$TMP/$archive")"

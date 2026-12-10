@@ -61,13 +61,11 @@ The script downloads the prebuilt `cx` + `cxd` binaries for your platform from G
 
 | Option | Effect |
 |---|---|
-| `--version v0.1.0` / `CX_VERSION` | Install a specific release (default: latest) |
+| `--version v1.0.0` / `CX_VERSION` | Install a specific release (default: latest) |
 | `--dir /usr/local/bin` / `CX_INSTALL_DIR` | Change the install directory |
 | `--from-source` | Build with `cargo` (from the local checkout if run inside one) |
 | `--no-config` | Skip creating the config file |
 | `--uninstall` | Stop `cxd` and remove both binaries |
-
-While the repository is private, pass a token: `curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" .../install.sh | GITHUB_TOKEN=$GITHUB_TOKEN sh`, or clone it and run `./install.sh`.
 
 ## Quick Start
 
