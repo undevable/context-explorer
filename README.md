@@ -5,14 +5,49 @@
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-red.svg)](LICENSE.md)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20server-8A2BE2)](https://modelcontextprotocol.io/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](#quick-start)
-[![Languages](https://img.shields.io/badge/languages-Rust%20%7C%20TS%2FJS%20%7C%20Python%20%7C%20Go%20%7C%20Java-success)](#workspace-layout)
+[![Languages](https://img.shields.io/badge/languages-Rust%20%7C%20TS%2FJS%20%7C%20Python%20%7C%20Go%20%7C%20Java-success)](#how-it-works)
 [![Lexical](https://img.shields.io/badge/lexical-BM25S-informational)](crates/cx-index/src/lexical.rs)
 [![Token savings](https://img.shields.io/badge/token%20savings-88%25--98%25%20vs%20grep%2Bread-brightgreen)](#benchmarks)
 [![Latency](https://img.shields.io/badge/avg%20latency-%3C1s-brightgreen)](#benchmarks)
 
 Local code context engine for coding agents (Claude Code, Zed, `dsh`, ...). Answers *"Given this task, which code in this workspace matters, and how much of it do I need to see?"* in a single MCP call, returning exact code blocks read from disk as `full` or `skeleton` within a token budget.
 
-See [docs/architecture.md](docs/architecture.md) for the v1 architecture design and [AGENTS.md](AGENTS.md) for the contributor/agent reference.
+## What is it
+
+Coding agents spend many turns and tokens exploring a repository: `grep`, read a file, follow an import, read another file, repeat. `cx` replaces that loop with one MCP tool call:
+
+```jsonc
+// explore_codebase
+{ "workspace_root": "/code/my-repo", "intent": "fix: hidden files are listed even with --no-hidden", "token_budget": 6000 }
+```
+
+The answer is a ranked list of code blocks (functions, methods, types, config sections), each returned as:
+
+- **`full`**: the exact body, ready to read or edit.
+- **`skeleton`**: signature and types only, for supporting context.
+
+Everything is local and read-only: `cx` never edits files, never returns secrets or generated code, and every byte of code in a response is read from disk, not produced by a model.
+
+### The model is a decision model, not an LLM
+
+`cx` does not use a generative LLM. Relevance is judged by a **decision model** (`clef-flash`, 9B) that runs a single prefill pass and outputs only **probabilities over a fixed set of options** (e.g. `drop` / `skeleton` / `full` for each candidate block). It never generates text, code, file paths or line numbers, so it cannot hallucinate content. It does not chat, explain or summarise code; your agent's own LLM does that with the context `cx` hands it.
+
+## How it works
+
+```text
+agent ──MCP stdio──> cx mcp ──unix socket──> cxd ──HTTP──> decision model (Ollama / Workers AI / SGLang / vLLM)
+```
+
+1. **Index** (once per repo, then incrementally on file change): Tree-sitter splits code into blocks; `cxd` builds a BM25S lexical index, a code graph (imports, calls, interface → implementations) and Git co-change history. Secrets, vendored and generated files are skipped.
+2. **Retrieve:** the task `intent` is normalised, then candidates from lexical search, the graph and co-change are fused with weighted RRF. Symbols named exactly in the intent are pinned.
+3. **Score (decision model):**
+   - **Coarse pass:** one yes/no question per candidate, shown only its path, signature and first doc lines.
+   - **Fine pass:** the top survivors (at most 12) are shown with keyword-centred bodies, and the model picks `drop`, `skeleton` or `full` for each.
+   - Each call asks at most 64 questions, which keeps the model input and latency bounded.
+4. **Assemble:** the chosen blocks are read from disk, related callers, definitions and DI implementations are added, and the result is packed into `token_budget`.
+5. **Always answer:** if the model is slow, loading or unreachable, `cx` returns the retrieval-only ranking before the deadline with `degraded: true`.
+
+`cx mcp` is a stateless bridge started by your agent; `cxd` is one daemon per user that keeps indexes in memory and is shared by all agents and worktrees. See [docs/architecture.md](docs/architecture.md) for the full design and [AGENTS.md](AGENTS.md) for the contributor/agent reference.
 
 ## Install
 
@@ -36,13 +71,12 @@ While the repository is private, pass a token: `curl -fsSL -H "Authorization: Be
 
 ## Quick Start
 
-1. Allow the repositories `cx` may index and pick a model backend:
+1. Allow the repositories `cx` may index and pick a decision-model backend:
    ```bash
    cd ~/code/my-repo && cx add          # or: cx add ~/code/a ~/code/b
-   cx config set model.backend remote   # ollama | remote | sglang | vllm | mock
-   cx config set model.url https://your-gateway.example.com
-   cx config set model.api_key_env MY_API_KEY_VAR
+   cx config set model.backend ollama   # ollama (default) | remote | sglang | vllm | mock
    ```
+   For a hosted backend with no local GPU, see [Cloudflare Workers AI](#example-cloudflare-workers-ai-backend).
 2. Register `cx mcp` as an MCP stdio server in your agent client. The bridge starts `cxd` on demand.
    ```bash
    claude mcp add cx -- cx mcp        # Claude Code
@@ -64,6 +98,30 @@ Config changes apply to a running `cxd` immediately: no MCP server or agent rest
 | `cx config path` / `cx reload` | Print the config path / force the daemon to re-read it |
 
 `daemon.socket`, `index.*` and `limits.max_concurrent_model_requests` only take effect after `cx shutdown`; the next MCP call restarts `cxd`. All other keys apply live. See [`config.example.yaml`](config.example.yaml) for every option.
+
+### Example: Cloudflare Workers AI backend
+
+The decision model is available on Workers AI as `@cf/cloudflare/clef-flash`. A small Worker exposes it as the `/v1/systemone` endpoint that `cx`'s `remote` backend calls. In our benchmarks this takes about 0.6–0.8s per `explore_codebase` call for both passes.
+
+1. Deploy the gateway in [`examples/cloudflare/`](examples/cloudflare/) and give it an API key:
+   ```bash
+   cd examples/cloudflare
+   npx wrangler deploy                      # prints https://cx-gateway.<subdomain>.workers.dev
+   openssl rand -hex 32                     # generate a key
+   npx wrangler secret put API_KEY          # paste the key
+   ```
+2. Point `cx` at it:
+   ```bash
+   cx config set model.backend remote
+   cx config set model.url https://cx-gateway.<subdomain>.workers.dev
+   cx config set model.model clef-flash
+   cx config set model.api_key <key>        # stored in config.yaml (0600) and masked in `cx config show`
+   cx config set limits.deadline_ms 5000    # allow for network round-trips
+   ```
+   Instead of storing the key in the config file, you can export `CX_API_KEY` in the environment that starts your agent, or name another variable with `cx config set model.api_key_env MY_VAR`.
+3. Check it: `curl https://cx-gateway.<subdomain>.workers.dev/health` returns `{"ok":true}`, and `cx config get model.backend` prints `remote`. The change applies to a running `cxd` immediately; responses from `explore_codebase` should no longer carry `degraded: true`.
+
+With this backend the task intent and candidate code previews are sent to Cloudflare; the example Worker does not store them. Use a local backend (`ollama`) if code must not leave the machine.
 
 ## Development
 
