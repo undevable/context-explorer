@@ -14,29 +14,44 @@ Local code context engine for coding agents (Claude Code, Zed, `dsh`, ...). Answ
 
 See [docs/architecture.md](docs/architecture.md) for the v1 architecture design and [AGENTS.md](AGENTS.md) for the contributor/agent reference.
 
-## Workspace Layout
+## Install
 
-- `crates/cx-core` — Block & Symbol ID data model, LF/indent-normalised `block_hash`, YAML config, allowlist/`realpath` security, secret/generated exclusions, MCP & bridge protocol contracts, metrics.
-- `crates/cx-index` — Tree-sitter parsers (Rust, TypeScript/TSX, JavaScript, Python, Go, Java), non-code chunkers (Markdown, YAML/JSON/TOML, SQL, Dockerfile, overlapping windows), content-addressed block store, layered base+delta **BM25S** eager sparse lexical index with tombstones, code graph (imports, calls, interface→impls, DI bindings, hub centrality), Git co-change miner, and debounced file watcher.
-- `crates/cx-engine` — Query normalizer, multi-signal candidate retriever (weighted RRF, exact-symbol pinning, body-match bypass), backend-neutral `DecisionModelPort` (Ollama `/v1/systemone`, remote `/v1/systemone`, SGLang, vLLM, Mock), coarse-to-fine relevance engine, optional deadline-bounded `LspManager` (`rust-analyzer`, `gopls`, `clangd`, etc.), context assembler (LSP + `called_by` + related definitions, non-destructive DI groups, conservative budget packing, exact disk reads), symbol resolver (`unchanged`/`modified`/`moved`/`ambiguous`/`deleted`), and deadline-aware scheduler with degraded fallback & shared cache.
-- `crates/cx-daemon` (`cxd`) - Single per-machine engine daemon over a user-only Unix domain socket (`0700`/`0600` + peer UID check).
-- `crates/cx-cli` (`cx`) - Stateless `cx mcp` stdio bridge with start-lock auto-spawn, protocol handshake, upgrade restart, crash retry, plus `status`, `shutdown`, and `config-init`.
+Supported platforms: Linux and macOS, `x86_64` and `arm64` (Windows via WSL2).
 
-## Build & Test
+```bash
+curl -fsSL https://raw.githubusercontent.com/thuupx/context-explorer/main/install.sh | sh
+```
+
+The script downloads the prebuilt `cx` + `cxd` binaries for your platform from GitHub Releases (verifying the SHA-256), installs them to `~/.local/bin`, and creates `~/.config/cx/config.yaml`. If no prebuilt binary is available it builds from source with `cargo`.
+
+| Option | Effect |
+|---|---|
+| `--version v0.1.0` / `CX_VERSION` | Install a specific release (default: latest) |
+| `--dir /usr/local/bin` / `CX_INSTALL_DIR` | Change the install directory |
+| `--from-source` | Build with `cargo` (from the local checkout if run inside one) |
+| `--no-config` | Skip creating the config file |
+| `--uninstall` | Stop `cxd` and remove both binaries |
+
+While the repository is private, pass a token: `curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" .../install.sh | GITHUB_TOKEN=$GITHUB_TOKEN sh`, or clone it and run `./install.sh`.
+
+## Quick Start
+
+1. Edit `~/.config/cx/config.yaml`: add your repositories to `workspaces.allow` and choose a model backend (see [`config.example.yaml`](config.example.yaml)).
+2. Register `cx mcp` as an MCP stdio server in your agent client. The bridge starts `cxd` on demand.
+   ```bash
+   claude mcp add cx -- cx mcp        # Claude Code
+   ```
+   Zed / other clients: command `cx`, args `["mcp"]`.
+3. Check the daemon with `cx status`, or watch it live with `cx top`.
+
+## Development
 
 ```bash
 cargo build --workspace
 cargo test --workspace
 ```
 
-## Quick Start
-
-1. Initialize config and add your workspace roots to `workspaces.allow`:
-   ```bash
-   cargo run -p cx-cli -- config-init
-   ```
-   See `config.example.yaml` for all options.
-2. Register `cx mcp` as an MCP stdio server in your agent client (Claude Code, Zed, etc.). The bridge starts `cxd` on demand.
+Crate overview: [docs/workspace-layout.md](docs/workspace-layout.md).
 
 ## Benchmarks (Token Savings & Accuracy)
 

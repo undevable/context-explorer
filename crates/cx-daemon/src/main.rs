@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 
 #[derive(Debug, Parser)]
-#[command(name = "cxd", about = "cx Local Code Context Engine Daemon")]
+#[command(name = "cxd", version, about = "cx Local Code Context Engine Daemon")]
 struct Args {
     /// Path to YAML configuration file.
     #[arg(long)]

@@ -6,7 +6,11 @@ use cx_core::config::Config;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(name = "cx", about = "cx Local Code Context Engine CLI & MCP Bridge")]
+#[command(
+    name = "cx",
+    version,
+    about = "cx Local Code Context Engine CLI & MCP Bridge"
+)]
 struct Cli {
     /// Path to YAML configuration file.
     #[arg(long, global = true)]
