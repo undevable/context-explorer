@@ -200,11 +200,10 @@ impl EngineService {
         // Ensure worktree is indexed and watched.
         let indexer = Arc::clone(&self.indexer);
         let root_for_idx = canonical_root.clone();
-        let snapshot = tokio::task::spawn_blocking(move || {
-            indexer.ensure_indexed_sync(&root_for_idx)
-        })
-        .await
-        .map_err(|e| CxError::Internal(e.to_string()))?;
+        let snapshot =
+            tokio::task::spawn_blocking(move || indexer.ensure_indexed_sync(&root_for_idx))
+                .await
+                .map_err(|e| CxError::Internal(e.to_string()))?;
 
         if snapshot.blocks.is_empty() && snapshot.index_state == IndexState::Warming {
             return Err(CxError::WorkspaceNotIndexed(
@@ -248,9 +247,9 @@ impl EngineService {
 
         // 1. Normalize query + retrieve candidates.
         let normalized = self.normalizer.normalize(&input);
-        let candidates = self
-            .retriever
-            .retrieve(&normalized, input.task_type, &snapshot, MAX_CANDIDATES);
+        let candidates =
+            self.retriever
+                .retrieve(&normalized, input.task_type, &snapshot, MAX_CANDIDATES);
         let pinned_count = candidates.iter().filter(|c| c.pinned).count();
 
         // Lazily start LSP for the top code candidate's language without blocking.
@@ -322,7 +321,12 @@ impl EngineService {
         let lsp_related = if self.config.lsp.enabled {
             let remaining = deadline.saturating_duration_since(Instant::now());
             self.lsp
-                .enrich_blocks(&canonical_root, &snapshot, &outcome.scored_blocks, remaining)
+                .enrich_blocks(
+                    &canonical_root,
+                    &snapshot,
+                    &outcome.scored_blocks,
+                    remaining,
+                )
                 .await
         } else {
             Vec::new()
@@ -362,7 +366,8 @@ impl EngineService {
                 self.result_cache
                     .retain(|_, v| v.inserted_at.elapsed() <= CACHE_TTL);
                 if self.result_cache.len() >= MAX_CACHE_ENTRIES {
-                    if let Some(first_key) = self.result_cache.iter().next().map(|e| e.key().clone())
+                    if let Some(first_key) =
+                        self.result_cache.iter().next().map(|e| e.key().clone())
                     {
                         self.result_cache.remove(&first_key);
                     }
@@ -426,11 +431,10 @@ impl EngineService {
 
         let indexer = Arc::clone(&self.indexer);
         let root_for_idx = canonical_root.clone();
-        let snapshot = tokio::task::spawn_blocking(move || {
-            indexer.ensure_indexed_sync(&root_for_idx)
-        })
-        .await
-        .map_err(|e| CxError::Internal(e.to_string()))?;
+        let snapshot =
+            tokio::task::spawn_blocking(move || indexer.ensure_indexed_sync(&root_for_idx))
+                .await
+                .map_err(|e| CxError::Internal(e.to_string()))?;
 
         let out = SymbolResolver::resolve(&canonical_root, &snapshot, &input);
         self.metrics.record_resolve(out.status);
@@ -455,11 +459,10 @@ impl EngineService {
 
         let indexer = Arc::clone(&self.indexer);
         let root_for_idx = canonical_root.clone();
-        let snapshot = tokio::task::spawn_blocking(move || {
-            indexer.ensure_indexed_sync(&root_for_idx)
-        })
-        .await
-        .map_err(|e| CxError::Internal(e.to_string()))?;
+        let snapshot =
+            tokio::task::spawn_blocking(move || indexer.ensure_indexed_sync(&root_for_idx))
+                .await
+                .map_err(|e| CxError::Internal(e.to_string()))?;
 
         let mut languages: BTreeMap<String, usize> = BTreeMap::new();
         let mut dir_files: HashMap<String, usize> = HashMap::new();

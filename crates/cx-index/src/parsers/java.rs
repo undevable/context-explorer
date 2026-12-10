@@ -234,7 +234,13 @@ fn extract_java_implements(class_text: &str) -> Vec<String> {
 
 fn extract_java_di(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for ann in ["@Bean", "@Service", "@Component", "@Repository", "@Injectable"] {
+    for ann in [
+        "@Bean",
+        "@Service",
+        "@Component",
+        "@Repository",
+        "@Injectable",
+    ] {
         if text.contains(ann) {
             out.push(ann.trim_start_matches('@').to_string());
         }

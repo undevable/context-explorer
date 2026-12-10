@@ -21,7 +21,12 @@ pub struct Candidate {
 pub trait RetrieverSignal: Send + Sync {
     fn reason(&self) -> Reason;
     fn weight(&self, task_type: TaskType) -> f32;
-    fn rank(&self, query: &NormalizedQuery, snapshot: &WorktreeSnapshot, seeds: &[String]) -> Vec<String>;
+    fn rank(
+        &self,
+        query: &NormalizedQuery,
+        snapshot: &WorktreeSnapshot,
+        seeds: &[String],
+    ) -> Vec<String>;
 }
 
 pub struct CandidateRetriever {
@@ -80,8 +85,7 @@ impl CandidateRetriever {
         let fuzzy_ranked = fuzzy_match_signal(query, snapshot, 60);
         let w_fuzzy = 1.2_f32;
         for (rank, sym_id) in fuzzy_ranked.iter().enumerate() {
-            *scores.entry(sym_id.clone()).or_insert(0.0) +=
-                w_fuzzy / (RRF_K + (rank as f32) + 1.0);
+            *scores.entry(sym_id.clone()).or_insert(0.0) += w_fuzzy / (RRF_K + (rank as f32) + 1.0);
             reasons
                 .entry(sym_id.clone())
                 .or_default()
@@ -173,8 +177,7 @@ impl CandidateRetriever {
             let ranked = sig.rank(query, snapshot, &seed_symbols);
             let r = sig.reason();
             for (rank, sym_id) in ranked.into_iter().enumerate() {
-                *scores.entry(sym_id.clone()).or_insert(0.0) +=
-                    w / (RRF_K + (rank as f32) + 1.0);
+                *scores.entry(sym_id.clone()).or_insert(0.0) += w / (RRF_K + (rank as f32) + 1.0);
                 reasons.entry(sym_id).or_default().insert(r);
             }
         }
@@ -475,7 +478,17 @@ fn hub_signal(snapshot: &WorktreeSnapshot, limit: usize) -> Vec<String> {
         .graph
         .hub_files
         .iter()
-        .map(|f| (f, snapshot.graph.module_centrality.get(f).copied().unwrap_or(0)))
+        .map(|f| {
+            (
+                f,
+                snapshot
+                    .graph
+                    .module_centrality
+                    .get(f)
+                    .copied()
+                    .unwrap_or(0),
+            )
+        })
         .collect();
     hub_files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
 

@@ -223,10 +223,7 @@ impl LexicalIndex {
         let mut doc_symbols: Vec<String> = self.docs.keys().cloned().collect();
         doc_symbols.sort();
 
-        let delta_total_len: usize = doc_symbols
-            .iter()
-            .map(|s| self.docs[s].total_len)
-            .sum();
+        let delta_total_len: usize = doc_symbols.iter().map(|s| self.docs[s].total_len).sum();
 
         let (n_f, avg_dl) = match base {
             Some(b) if !b.docs.is_empty() => {

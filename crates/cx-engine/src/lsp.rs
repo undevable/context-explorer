@@ -344,10 +344,7 @@ impl LspManager {
     }
 
     pub fn active_server_count(&self) -> usize {
-        self.clients
-            .iter()
-            .filter(|e| e.value().is_alive())
-            .count()
+        self.clients.iter().filter(|e| e.value().is_alive()).count()
     }
 
     /// Lazily start an LSP server for `(canonical_root, lang)` in the background.
@@ -412,8 +409,8 @@ impl LspManager {
             return Vec::new();
         }
 
-        let per_req_timeout = Duration::from_millis(self.config.request_timeout_ms.max(100))
-            .min(remaining / 3);
+        let per_req_timeout =
+            Duration::from_millis(self.config.request_timeout_ms.max(100)).min(remaining / 3);
         if per_req_timeout.is_zero() {
             return Vec::new();
         }
@@ -421,7 +418,11 @@ impl LspManager {
         let mut out: Vec<(Block, String)> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
 
-        for sb in scored.iter().filter(|s| s.level == Level::Full).take(MAX_LSP_ENRICH_TARGETS) {
+        for sb in scored
+            .iter()
+            .filter(|s| s.level == Level::Full)
+            .take(MAX_LSP_ENRICH_TARGETS)
+        {
             let Some(lang) = language_for_path(&sb.block.file_path) else {
                 continue;
             };
@@ -481,8 +482,7 @@ impl LspManager {
     }
 
     pub async fn shutdown_all(&self) {
-        let keys: Vec<(PathBuf, String)> =
-            self.clients.iter().map(|e| e.key().clone()).collect();
+        let keys: Vec<(PathBuf, String)> = self.clients.iter().map(|e| e.key().clone()).collect();
         for k in keys {
             if let Some((_, client)) = self.clients.remove(&k) {
                 client.shutdown().await;

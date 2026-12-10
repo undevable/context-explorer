@@ -77,7 +77,10 @@ impl RelevanceEngine {
     }
 
     /// Run coarse-to-fine scoring via `DecisionModelPort` (§8.1).
-    pub async fn score_candidates(&self, req: ScoreRequest<'_>) -> Result<RelevanceOutcome, ModelError> {
+    pub async fn score_candidates(
+        &self,
+        req: ScoreRequest<'_>,
+    ) -> Result<RelevanceOutcome, ModelError> {
         let model = req.model;
         let retriever = req.retriever;
         let query = req.query;
@@ -114,10 +117,7 @@ impl RelevanceEngine {
                 maybe_write_trace(trace_dir, "coarse", &state);
                 let answers = model.score(&state, &questions, deadline).await?;
                 for (tag, sym_id) in tag_to_sym {
-                    let p_yes = answers
-                        .get(&tag)
-                        .map(|a| a.prob("yes"))
-                        .unwrap_or(0.0);
+                    let p_yes = answers.get(&tag).map(|a| a.prob("yes")).unwrap_or(0.0);
                     coarse_scores.insert(sym_id, p_yes);
                 }
             }
@@ -141,7 +141,10 @@ impl RelevanceEngine {
         let mut survivors: Vec<(&Candidate, f32)> = coarse_pool
             .iter()
             .filter_map(|c| {
-                let p = coarse_scores.get(&c.block.symbol_id).copied().unwrap_or(0.0);
+                let p = coarse_scores
+                    .get(&c.block.symbol_id)
+                    .copied()
+                    .unwrap_or(0.0);
                 if p >= self.thresholds.coarse_keep {
                     Some((*c, p))
                 } else {
@@ -421,7 +424,11 @@ fn build_fine_request<'a>(
     supports_score: bool,
     line_limit: usize,
     context_window: usize,
-) -> (String, BTreeMap<String, Question>, Vec<(String, &'a Candidate)>) {
+) -> (
+    String,
+    BTreeMap<String, Question>,
+    Vec<(String, &'a Candidate)>,
+) {
     let token_cap = (context_window * 85) / 100;
     let mut state = format!(
         "Task: {}\n\nCandidate Bodies:\n",
@@ -588,7 +595,12 @@ fn build_widened_query(
                 }
             }
         }
-        for nfile in snapshot.graph.neighbours(&c.block.file_path).into_iter().take(3) {
+        for nfile in snapshot
+            .graph
+            .neighbours(&c.block.file_path)
+            .into_iter()
+            .take(3)
+        {
             if let Some(stem) = Path::new(&nfile).file_stem().and_then(|s| s.to_str()) {
                 let t = stem.to_ascii_lowercase();
                 if t.len() >= 3 && seen.insert(t.clone()) {
@@ -618,7 +630,10 @@ fn build_low_confidence_hint(
     let mut scopes = BTreeSet::new();
     let mut symbols = BTreeSet::new();
     for c in candidates.iter().take(6) {
-        if let Some(parent) = Path::new(&c.block.file_path).parent().and_then(|p| p.to_str()) {
+        if let Some(parent) = Path::new(&c.block.file_path)
+            .parent()
+            .and_then(|p| p.to_str())
+        {
             if !parent.is_empty() {
                 scopes.insert(parent.to_string());
             }

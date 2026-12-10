@@ -156,7 +156,11 @@ func (s *Store) Get(key string) string {
     // Secret & generated files that MUST be excluded (§7.5).
     write_file(root, ".env", "JWT_SECRET=super-secret-value\n");
     write_file(root, "secrets/private.pem", "-----BEGIN PRIVATE KEY-----\n");
-    write_file(root, "node_modules/pkg/index.js", "function verify_token() {}\n");
+    write_file(
+        root,
+        "node_modules/pkg/index.js",
+        "function verify_token() {}\n",
+    );
 
     dir
 }
@@ -179,9 +183,15 @@ async fn indexes_all_languages_chunkers_and_excludes_secrets() {
     let snap = svc.indexer.ensure_indexed_sync(&root_canon);
 
     // Rust symbol IDs per §7.2.
-    assert!(snap.block("src/auth/jwt.rs::JwtService::verify_token").is_some());
-    assert!(snap.block("src/auth/jwt.rs::JwtService::<fmt::Display>::fmt").is_some());
-    assert!(snap.block("src/auth/jwt.rs::Wrapper::<String>::new").is_some());
+    assert!(snap
+        .block("src/auth/jwt.rs::JwtService::verify_token")
+        .is_some());
+    assert!(snap
+        .block("src/auth/jwt.rs::JwtService::<fmt::Display>::fmt")
+        .is_some());
+    assert!(snap
+        .block("src/auth/jwt.rs::Wrapper::<String>::new")
+        .is_some());
 
     // TS bound arrow function.
     assert!(snap.block("src/payments/gateway.ts::handler").is_some());
@@ -193,7 +203,9 @@ async fn indexes_all_languages_chunkers_and_excludes_secrets() {
         .filter(|b| b.file_path == "src/UserRepo.java" && b.name == "save")
         .collect();
     assert_eq!(java_saves.len(), 2);
-    assert!(java_saves.iter().all(|b| b.id_stability == IdStability::Positional));
+    assert!(java_saves
+        .iter()
+        .all(|b| b.id_stability == IdStability::Positional));
     assert_ne!(java_saves[0].symbol_id, java_saves[1].symbol_id);
 
     // Python & Go.
@@ -205,16 +217,15 @@ async fn indexes_all_languages_chunkers_and_excludes_secrets() {
         .block("docs/auth.md::#authentication/refresh-tokens")
         .is_some());
     assert!(snap.block("config/app.yaml::$.database").is_some());
-    assert!(snap.block("migrations/001.sql::create_table:users").is_some());
+    assert!(snap
+        .block("migrations/001.sql::create_table:users")
+        .is_some());
     assert!(snap.block("Dockerfile::stage:builder").is_some());
 
     // Secrets & vendored code must be completely invisible.
-    assert!(snap
-        .blocks
-        .values()
-        .all(|b| !b.file_path.contains(".env")
-            && !b.file_path.contains("private.pem")
-            && !b.file_path.contains("node_modules")));
+    assert!(snap.blocks.values().all(|b| !b.file_path.contains(".env")
+        && !b.file_path.contains("private.pem")
+        && !b.file_path.contains("node_modules")));
 }
 
 #[tokio::test]
@@ -270,7 +281,11 @@ async fn explore_codebase_pins_symbols_reads_disk_and_resolves_di_nondestructive
         .iter()
         .filter(|b| b.ambiguous_di && b.di_group.as_deref() == Some("di:PaymentGateway"))
         .collect();
-    assert_eq!(di_impls.len(), 2, "both PaymentGateway implementations must be included");
+    assert_eq!(
+        di_impls.len(),
+        2,
+        "both PaymentGateway implementations must be included"
+    );
     assert!(di_impls.iter().all(|b| b.level == Level::Skeleton));
 }
 
@@ -301,7 +316,10 @@ async fn degraded_mode_serves_results_when_model_unavailable_or_two_noul() {
         .unwrap();
 
     assert!(out.stats.degraded);
-    assert_eq!(out.stats.degraded_reason, Some(DegradedReason::ModelUnavailable));
+    assert_eq!(
+        out.stats.degraded_reason,
+        Some(DegradedReason::ModelUnavailable)
+    );
     assert!(!out.blocks.is_empty());
 
     // 2. Runtime lacking `score` falls back to two-`noul` questions (§8.1, §9.3).
@@ -654,7 +672,10 @@ async fn ollama_http_adapter_parses_valid_and_rejects_malformed_json() {
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
 
-    let ok = adapter.score("[B00] fn a() [/B00]", &qs, deadline).await.unwrap();
+    let ok = adapter
+        .score("[B00] fn a() [/B00]", &qs, deadline)
+        .await
+        .unwrap();
     assert!((ok["B00"].prob("yes") - 0.9).abs() < 1e-4);
     assert!((ok["B01"].prob("full") - 0.8).abs() < 1e-4);
 

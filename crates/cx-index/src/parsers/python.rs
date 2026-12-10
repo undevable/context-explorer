@@ -68,16 +68,7 @@ fn walk_py(
                 || text.contains(".delete(")
                 || text.contains(".route(");
             if let Some(def) = node.child_by_field_name("definition") {
-                handle_py_def(
-                    node,
-                    def,
-                    rel_path,
-                    source,
-                    file_hash,
-                    scope,
-                    is_route,
-                    out,
-                );
+                handle_py_def(node, def, rel_path, source, file_hash, scope, is_route, out);
             }
             return;
         }

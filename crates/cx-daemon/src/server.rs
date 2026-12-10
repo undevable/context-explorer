@@ -154,12 +154,8 @@ async fn handle_connection(
         let req: JsonRpcRequest = match serde_json::from_str(trimmed) {
             Ok(r) => r,
             Err(e) => {
-                let resp = JsonRpcResponse::err(
-                    Value::Null,
-                    -32700,
-                    format!("parse error: {e}"),
-                    None,
-                );
+                let resp =
+                    JsonRpcResponse::err(Value::Null, -32700, format!("parse error: {e}"), None);
                 write_json_line(&mut write_half, &resp).await?;
                 continue;
             }
@@ -174,24 +170,22 @@ async fn handle_connection(
         };
 
         let resp = match req.method.as_str() {
-            "cx/hello" => {
-                match serde_json::from_value::<HelloParams>(req.params) {
-                    Ok(hello) => {
-                        if let Some(old_sid) = session_id.take() {
-                            service.unregister_session(&old_sid);
-                        }
-                        let sid = service.register_session(hello.client_name, hello.pid);
-                        session_id = Some(sid.clone());
-                        let result = HelloResult {
-                            protocol_version: PROTOCOL_VERSION,
-                            daemon_version: env!("CARGO_PKG_VERSION").to_string(),
-                            session_id: sid,
-                        };
-                        JsonRpcResponse::ok(id, serde_json::to_value(result).unwrap())
+            "cx/hello" => match serde_json::from_value::<HelloParams>(req.params) {
+                Ok(hello) => {
+                    if let Some(old_sid) = session_id.take() {
+                        service.unregister_session(&old_sid);
                     }
-                    Err(e) => JsonRpcResponse::err(id, -32602, format!("invalid hello: {e}"), None),
+                    let sid = service.register_session(hello.client_name, hello.pid);
+                    session_id = Some(sid.clone());
+                    let result = HelloResult {
+                        protocol_version: PROTOCOL_VERSION,
+                        daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+                        session_id: sid,
+                    };
+                    JsonRpcResponse::ok(id, serde_json::to_value(result).unwrap())
                 }
-            }
+                Err(e) => JsonRpcResponse::err(id, -32602, format!("invalid hello: {e}"), None),
+            },
             "cx/shutdown" => {
                 shutdown_notify.notify_one();
                 let resp = JsonRpcResponse::ok(id, json!({ "shutting_down": true }));
@@ -243,10 +237,7 @@ async fn handle_tool_call(
     session_id: Option<&str>,
     service: &EngineService,
 ) -> JsonRpcResponse {
-    let tool_name = params
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let arguments = params
         .get("arguments")
         .cloned()
@@ -259,13 +250,14 @@ async fn handle_tool_call(
                     let val = serde_json::to_value(out).unwrap_or_else(|_| json!({}));
                     JsonRpcResponse::ok(id, mcp_tool_ok(&val))
                 }
-                Err(err) => {
-                    JsonRpcResponse::ok(id, mcp_tool_error(err.code(), &err.to_string()))
-                }
+                Err(err) => JsonRpcResponse::ok(id, mcp_tool_error(err.code(), &err.to_string())),
             },
             Err(e) => JsonRpcResponse::ok(
                 id,
-                mcp_tool_error("INVALID_INPUT", &format!("invalid explore_codebase arguments: {e}")),
+                mcp_tool_error(
+                    "INVALID_INPUT",
+                    &format!("invalid explore_codebase arguments: {e}"),
+                ),
             ),
         },
         "resolve_symbol" => match serde_json::from_value::<ResolveSymbolInput>(arguments) {
@@ -274,13 +266,14 @@ async fn handle_tool_call(
                     let val = serde_json::to_value(out).unwrap_or_else(|_| json!({}));
                     JsonRpcResponse::ok(id, mcp_tool_ok(&val))
                 }
-                Err(err) => {
-                    JsonRpcResponse::ok(id, mcp_tool_error(err.code(), &err.to_string()))
-                }
+                Err(err) => JsonRpcResponse::ok(id, mcp_tool_error(err.code(), &err.to_string())),
             },
             Err(e) => JsonRpcResponse::ok(
                 id,
-                mcp_tool_error("INVALID_INPUT", &format!("invalid resolve_symbol arguments: {e}")),
+                mcp_tool_error(
+                    "INVALID_INPUT",
+                    &format!("invalid resolve_symbol arguments: {e}"),
+                ),
             ),
         },
         "workspace_overview" => match serde_json::from_value::<WorkspaceOverviewInput>(arguments) {
@@ -289,9 +282,7 @@ async fn handle_tool_call(
                     let val = serde_json::to_value(out).unwrap_or_else(|_| json!({}));
                     JsonRpcResponse::ok(id, mcp_tool_ok(&val))
                 }
-                Err(err) => {
-                    JsonRpcResponse::ok(id, mcp_tool_error(err.code(), &err.to_string()))
-                }
+                Err(err) => JsonRpcResponse::ok(id, mcp_tool_error(err.code(), &err.to_string())),
             },
             Err(e) => JsonRpcResponse::ok(
                 id,

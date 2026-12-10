@@ -58,14 +58,20 @@ pub async fn run_mcp_bridge(
     daemon_bin: Option<&Path>,
     client_name: String,
 ) -> anyhow::Result<()> {
-    let mut conn: Option<DaemonConn> =
-        match connect_and_handshake(config, config_path, daemon_bin, &client_name).await {
-            Ok(c) => Some(c),
-            Err(e) => {
-                warn!(error = %e, "initial cxd connection failed; bridge staying alive with ENGINE_UNAVAILABLE fallback");
-                None
-            }
-        };
+    let mut conn: Option<DaemonConn> = match connect_and_handshake(
+        config,
+        config_path,
+        daemon_bin,
+        &client_name,
+    )
+    .await
+    {
+        Ok(c) => Some(c),
+        Err(e) => {
+            warn!(error = %e, "initial cxd connection failed; bridge staying alive with ENGINE_UNAVAILABLE fallback");
+            None
+        }
+    };
 
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();

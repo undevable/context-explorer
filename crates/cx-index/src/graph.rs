@@ -86,7 +86,9 @@ impl CodeGraph {
             }
         }
         for (callee, callers) in called_by_sets {
-            graph.called_by.insert(callee, callers.into_iter().collect());
+            graph
+                .called_by
+                .insert(callee, callers.into_iter().collect());
         }
 
         // Compute module centrality and mark top hubs.
@@ -134,10 +136,7 @@ fn resolve_import_to_file(
     all_files: &HashSet<String>,
     by_last_seg: &HashMap<String, Vec<String>>,
 ) -> Option<String> {
-    let cleaned = raw_import
-        .trim()
-        .replace("::", "/")
-        .replace('.', "/");
+    let cleaned = raw_import.trim().replace("::", "/").replace('.', "/");
 
     // Relative TS/JS import (e.g. `./jwt` or `../auth/jwt`).
     if raw_import.starts_with("./") || raw_import.starts_with("../") {

@@ -235,7 +235,8 @@ impl WorktreeState {
         let blocks = Arc::make_mut(&mut self.blocks);
         let file_to_symbols = Arc::make_mut(&mut self.file_to_symbols);
 
-        let had_entry = file_to_symbols.contains_key(rel_path) || self.path_map.contains_key(rel_path);
+        let had_entry =
+            file_to_symbols.contains_key(rel_path) || self.path_map.contains_key(rel_path);
         if let Some(old_syms) = file_to_symbols.remove(rel_path) {
             for sym in old_syms {
                 blocks.remove(&sym);

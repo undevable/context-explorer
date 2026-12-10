@@ -108,7 +108,8 @@ mod tests {
             Err(CxError::WorkspaceNotAllowed(_))
         ));
 
-        let ok = validate_workspace_root(sub.to_str().unwrap(), std::slice::from_ref(&dir)).unwrap();
+        let ok =
+            validate_workspace_root(sub.to_str().unwrap(), std::slice::from_ref(&dir)).unwrap();
         assert_eq!(ok, std::fs::canonicalize(&sub).unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -90,7 +90,10 @@ impl Metrics {
 
         if let Some(ref key) = reason_str {
             g.snapshot.explore_degraded += 1;
-            *g.snapshot.degraded_by_reason.entry(key.clone()).or_insert(0) += 1;
+            *g.snapshot
+                .degraded_by_reason
+                .entry(key.clone())
+                .or_insert(0) += 1;
         }
         if sample.widened {
             g.snapshot.widened_queries += 1;
@@ -106,7 +109,8 @@ impl Metrics {
         }
 
         g.snapshot.total_returned_tokens += sample.returned_tokens as u64;
-        g.snapshot.total_baseline_tokens += sample.baseline_tokens.max(sample.returned_tokens) as u64;
+        g.snapshot.total_baseline_tokens +=
+            sample.baseline_tokens.max(sample.returned_tokens) as u64;
         g.snapshot.total_full_blocks += sample.full_blocks as u64;
         g.snapshot.total_skeleton_blocks += sample.skeleton_blocks as u64;
         if sample.degraded_reason.is_none() {
@@ -117,7 +121,9 @@ impl Metrics {
         if g.snapshot.explore_latency_ms_samples.len() >= 1024 {
             g.snapshot.explore_latency_ms_samples.remove(0);
         }
-        g.snapshot.explore_latency_ms_samples.push(sample.latency_ms);
+        g.snapshot
+            .explore_latency_ms_samples
+            .push(sample.latency_ms);
 
         if g.snapshot.recent_explores.len() >= MAX_RECENT_EXPLORES {
             g.snapshot.recent_explores.remove(0);

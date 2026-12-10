@@ -90,7 +90,17 @@ fn walk_rust(
                     "trait_item" => BlockKind::Trait,
                     _ => BlockKind::Struct,
                 };
-                push_block(node, rel_path, source, file_hash, scope, &name, kind, Vec::new(), out);
+                push_block(
+                    node,
+                    rel_path,
+                    source,
+                    file_hash,
+                    scope,
+                    &name,
+                    kind,
+                    Vec::new(),
+                    out,
+                );
             }
             return;
         }
@@ -177,7 +187,17 @@ fn walk_rust(
                 } else {
                     BlockKind::Method
                 };
-                push_block(node, rel_path, source, file_hash, scope, &name, kind, Vec::new(), out);
+                push_block(
+                    node,
+                    rel_path,
+                    source,
+                    file_hash,
+                    scope,
+                    &name,
+                    kind,
+                    Vec::new(),
+                    out,
+                );
             }
             return;
         }
@@ -239,7 +259,10 @@ fn split_generic_type(ty: &str) -> Option<(String, Option<String>)> {
     if let Some(idx) = ty.find('<') {
         let base = ty[..idx].to_string();
         let rest = ty[idx + 1..].trim_end_matches('>').to_string();
-        let is_concrete = !rest.is_empty() && !rest.chars().all(|c| c.is_ascii_uppercase() && rest.len() == 1);
+        let is_concrete = !rest.is_empty()
+            && !rest
+                .chars()
+                .all(|c| c.is_ascii_uppercase() && rest.len() == 1);
         Some((base, if is_concrete { Some(rest) } else { None }))
     } else {
         None

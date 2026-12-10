@@ -1,8 +1,6 @@
 use crate::parsers::ParsedFile;
 use cx_core::hash::block_hash;
-use cx_core::symbol_id::{
-    jsonpath_symbol_id, markdown_symbol_id, sql_symbol_id, window_symbol_id,
-};
+use cx_core::symbol_id::{jsonpath_symbol_id, markdown_symbol_id, sql_symbol_id, window_symbol_id};
 use cx_core::types::{Block, BlockKind, IdStability};
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
@@ -68,8 +66,15 @@ fn line_offsets(source: &str) -> Vec<usize> {
     offsets
 }
 
-fn slice_lines<'a>(source: &'a str, offsets: &[usize], start_1: usize, end_1: usize) -> (&'a str, [usize; 2]) {
-    let s_idx = start_1.saturating_sub(1).min(offsets.len().saturating_sub(1));
+fn slice_lines<'a>(
+    source: &'a str,
+    offsets: &[usize],
+    start_1: usize,
+    end_1: usize,
+) -> (&'a str, [usize; 2]) {
+    let s_idx = start_1
+        .saturating_sub(1)
+        .min(offsets.len().saturating_sub(1));
     let start_byte = offsets[s_idx];
     let end_byte = if end_1 < offsets.len() {
         offsets[end_1]
@@ -271,7 +276,8 @@ impl NonCodeChunker for YamlJsonTomlChunker {
         }
 
         let mut out = ParsedFile::default();
-        let mut seen_ids: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut seen_ids: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         for (path, start, end) in sections {
             if start > end || end == 0 {
                 continue;
@@ -340,7 +346,8 @@ impl NonCodeChunker for SqlChunker {
         let lines: Vec<&str> = source.lines().collect();
         let offsets = line_offsets(source);
         let mut out = ParsedFile::default();
-        let mut seen_ids: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut seen_ids: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         let mut cur_start = 1usize;
         let mut ord = 0usize;
 
@@ -350,8 +357,7 @@ impl NonCodeChunker for SqlChunker {
                 let (text, byte_range) = slice_lines(source, &offsets, cur_start, end);
                 if !text.trim().is_empty() {
                     ord += 1;
-                    let (base_id, stab, name) = if let Some(caps) = sql_header_re().captures(text)
-                    {
+                    let (base_id, stab, name) = if let Some(caps) = sql_header_re().captures(text) {
                         let kind = format!(
                             "{}_{}",
                             caps[1].to_ascii_lowercase(),

@@ -68,14 +68,12 @@ impl WorkspaceIndexer {
         }
         self.index_workspace_full(canonical_root);
         self.start_watcher(canonical_root);
-        self.store
-            .snapshot(canonical_root)
-            .unwrap_or_else(|| {
-                self.index_workspace_full(canonical_root);
-                self.store
-                    .snapshot(canonical_root)
-                    .expect("worktree just indexed")
-            })
+        self.store.snapshot(canonical_root).unwrap_or_else(|| {
+            self.index_workspace_full(canonical_root);
+            self.store
+                .snapshot(canonical_root)
+                .expect("worktree just indexed")
+        })
     }
 
     /// Full workspace walk and base index build (§7.4, §7.5).
@@ -165,7 +163,9 @@ impl WorkspaceIndexer {
             return;
         };
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if self.exclusions.is_excluded_path(rel) || self.is_gitignored(canonical_root, abs_path, false) {
+        if self.exclusions.is_excluded_path(rel)
+            || self.is_gitignored(canonical_root, abs_path, false)
+        {
             let wt = self.store.get_or_create_worktree(canonical_root);
             wt.write().remove_file_delta(&rel_str);
             return;

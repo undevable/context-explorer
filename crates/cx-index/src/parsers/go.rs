@@ -50,7 +50,16 @@ fn walk_go(node: Node<'_>, rel_path: &str, source: &str, file_hash: &str, out: &
         "function_declaration" => {
             if let Some(name_node) = node.child_by_field_name("name") {
                 let name = node_text(name_node, source).to_string();
-                push_go_block(node, rel_path, source, file_hash, &[], &name, BlockKind::Function, out);
+                push_go_block(
+                    node,
+                    rel_path,
+                    source,
+                    file_hash,
+                    &[],
+                    &name,
+                    BlockKind::Function,
+                    out,
+                );
             }
             return;
         }

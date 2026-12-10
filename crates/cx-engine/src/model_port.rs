@@ -178,16 +178,13 @@ impl DecisionModelPort for OllamaAdapter {
         if let Some(key) = &self.api_key {
             req = req.bearer_auth(key);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ModelError::Timeout
-                } else {
-                    ModelError::Unavailable(e.to_string())
-                }
-            })?;
+        let resp = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                ModelError::Timeout
+            } else {
+                ModelError::Unavailable(e.to_string())
+            }
+        })?;
 
         let status = resp.status();
         if status.as_u16() == 503 {
@@ -309,16 +306,13 @@ impl DecisionModelPort for OpenAiCompatScoreAdapter {
         if let Some(key) = &self.api_key {
             req = req.bearer_auth(key);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ModelError::Timeout
-                } else {
-                    ModelError::Unavailable(e.to_string())
-                }
-            })?;
+        let resp = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                ModelError::Timeout
+            } else {
+                ModelError::Unavailable(e.to_string())
+            }
+        })?;
 
         let status = resp.status();
         if status.as_u16() == 503 {
@@ -398,9 +392,7 @@ fn parse_answers(val: &serde_json::Value) -> Result<HashMap<String, Answer>, Mod
             for (opt, pv) in p_obj {
                 if let Some(f) = pv.as_f64() {
                     let val = f as f32;
-                    if let Some(label) = legend
-                        .and_then(|lg| lg.get(opt))
-                        .and_then(|v| v.as_str())
+                    if let Some(label) = legend.and_then(|lg| lg.get(opt)).and_then(|v| v.as_str())
                     {
                         probs.insert(label.to_string(), val);
                         if let Some((prefix, _)) = label.split_once(':') {
@@ -527,10 +519,7 @@ impl DecisionModelPort for MockDecisionModel {
                 .unwrap_or("")
                 .to_ascii_lowercase();
 
-            let hits = q_terms
-                .iter()
-                .filter(|&&t| block_text.contains(t))
-                .count();
+            let hits = q_terms.iter().filter(|&&t| block_text.contains(t)).count();
             let ratio = if q_terms.is_empty() {
                 0.5
             } else {

@@ -46,7 +46,8 @@ impl DaemonStatusView {
     }
 
     fn from_value(v: Value) -> Self {
-        let metrics: MetricsSnapshot = serde_json::from_value(v["metrics"].clone()).unwrap_or_default();
+        let metrics: MetricsSnapshot =
+            serde_json::from_value(v["metrics"].clone()).unwrap_or_default();
         Self {
             online: true,
             daemon_version: v["daemon_version"].as_str().unwrap_or("?").to_string(),
@@ -89,9 +90,11 @@ pub async fn run_top(socket_path: &Path, interval_ms: u64, once: bool) -> anyhow
         // Poll keyboard events every 100ms for responsive q / Esc / Ctrl+C exit.
         if event::poll(Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
-                let quit = matches!(key.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q'))
-                    || (key.code == KeyCode::Char('c')
-                        && key.modifiers.contains(KeyModifiers::CONTROL));
+                let quit = matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q')
+                ) || (key.code == KeyCode::Char('c')
+                    && key.modifiers.contains(KeyModifiers::CONTROL));
                 if quit {
                     break;
                 }
@@ -212,7 +215,11 @@ fn render_dashboard(view: &DaemonStatusView, interval_ms: u64, once: bool) -> St
     };
 
     let health = if reqs == 0 {
-        if view.online { 1.0 } else { 0.0 }
+        if view.online {
+            1.0
+        } else {
+            0.0
+        }
     } else {
         (0.35 * full_mode_rate
             + 0.30 * conf_score
@@ -240,7 +247,10 @@ fn render_dashboard(view: &DaemonStatusView, interval_ms: u64, once: bool) -> St
         dim(hint)
     ));
     if let Some(err) = &view.error_note {
-        out.push_str(&format!("{}\n", fg_rgb(239, 68, 68, &format!("Daemon unreachable: {err}"))));
+        out.push_str(&format!(
+            "{}\n",
+            fg_rgb(239, 68, 68, &format!("Daemon unreachable: {err}"))
+        ));
     }
     out.push_str(&format!(
         "Sessions: {}  |  Worktrees: {}  |  LSP Servers: {}  |  Explore: {}  |  Resolve: {}\n",
@@ -306,7 +316,12 @@ fn render_dashboard(view: &DaemonStatusView, interval_ms: u64, once: bool) -> St
             lr,
             lg,
             lb,
-            &format!("avg={}ms  p95={}ms  cache_hit={:.1}%", avg_lat, p95, cache_rate * 100.0)
+            &format!(
+                "avg={}ms  p95={}ms  cache_hit={:.1}%",
+                avg_lat,
+                p95,
+                cache_rate * 100.0
+            )
         )
     ));
 

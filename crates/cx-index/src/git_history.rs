@@ -50,33 +50,36 @@ impl HistorySignals {
         let mut current_files: Vec<String> = Vec::new();
         let mut current_subject = String::new();
 
-        let flush_commit = |subject: &str, files: &[String], cochange: &mut HashMap<String, HashMap<String, u32>>| {
-            // Exclude bulk commits (> 20 files) and formatting/deps commits (§7.4).
-            let lower = subject.to_ascii_lowercase();
-            let is_bulk = files.len() > 20
-                || lower.contains("format")
-                || lower.contains("prettier")
-                || lower.contains("rustfmt")
-                || lower.contains("bump ")
-                || lower.contains("chore(deps)");
-            if is_bulk || files.len() < 2 {
-                return;
-            }
-            for i in 0..files.len() {
-                for j in (i + 1)..files.len() {
-                    *cochange
-                        .entry(files[i].clone())
-                        .or_default()
-                        .entry(files[j].clone())
-                        .or_insert(0) += 1;
-                    *cochange
-                        .entry(files[j].clone())
-                        .or_default()
-                        .entry(files[i].clone())
-                        .or_insert(0) += 1;
+        let flush_commit =
+            |subject: &str,
+             files: &[String],
+             cochange: &mut HashMap<String, HashMap<String, u32>>| {
+                // Exclude bulk commits (> 20 files) and formatting/deps commits (§7.4).
+                let lower = subject.to_ascii_lowercase();
+                let is_bulk = files.len() > 20
+                    || lower.contains("format")
+                    || lower.contains("prettier")
+                    || lower.contains("rustfmt")
+                    || lower.contains("bump ")
+                    || lower.contains("chore(deps)");
+                if is_bulk || files.len() < 2 {
+                    return;
                 }
-            }
-        };
+                for i in 0..files.len() {
+                    for j in (i + 1)..files.len() {
+                        *cochange
+                            .entry(files[i].clone())
+                            .or_default()
+                            .entry(files[j].clone())
+                            .or_insert(0) += 1;
+                        *cochange
+                            .entry(files[j].clone())
+                            .or_default()
+                            .entry(files[i].clone())
+                            .or_insert(0) += 1;
+                    }
+                }
+            };
 
         for line in stdout.lines() {
             if let Some(subj) = line.strip_prefix("---COMMIT--- ") {
@@ -92,7 +95,10 @@ impl HistorySignals {
                     let old_p = parts[1].to_string();
                     let new_p = parts[2].to_string();
                     // Keep newest rename mapping.
-                    signals.renames.entry(old_p).or_insert_with(|| new_p.clone());
+                    signals
+                        .renames
+                        .entry(old_p)
+                        .or_insert_with(|| new_p.clone());
                     current_files.push(new_p);
                 } else {
                     current_files.push(parts[1].to_string());

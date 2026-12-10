@@ -66,7 +66,9 @@ impl ContextAssembler {
                 if let Some(impl_ids) = snapshot.graph.interface_impls.get(callee) {
                     let live_impls: Vec<&String> = impl_ids
                         .iter()
-                        .filter(|id| !snapshot.tombstones.contains(*id) && snapshot.block(id).is_some())
+                        .filter(|id| {
+                            !snapshot.tombstones.contains(*id) && snapshot.block(id).is_some()
+                        })
                         .collect();
                     if live_impls.len() > 1 {
                         // Check if static DI binding narrows it to a single implementation.
@@ -134,10 +136,8 @@ impl ContextAssembler {
 
         // 2. Partition into packing priority tiers (§8.1):
         //    Order: full by p_full (demoted to skeleton if full doesn't fit) -> pinned -> other skeleton -> DI groups -> related defs.
-        let mut full_tier: Vec<&ScoredBlock> = scored
-            .iter()
-            .filter(|s| s.level == Level::Full)
-            .collect();
+        let mut full_tier: Vec<&ScoredBlock> =
+            scored.iter().filter(|s| s.level == Level::Full).collect();
         full_tier.sort_by(|a, b| {
             b.p_full
                 .partial_cmp(&a.p_full)
