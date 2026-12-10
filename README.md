@@ -1,7 +1,7 @@
 # `cx` (`context-explorer`)
 
 [![Rust](https://img.shields.io/badge/rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
-[![CI](https://github.com/thuupx/context-explorer/actions/workflows/ci.yml/badge.svg)](https://github.com/thuupx/context-explorer/actions/workflows/ci.yml)
+[![CI](https://github.com/undevable/context-explorer/actions/workflows/ci.yml/badge.svg)](https://github.com/undevable/context-explorer/actions/workflows/ci.yml)
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-red.svg)](LICENSE.md)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20server-8A2BE2)](https://modelcontextprotocol.io/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](#quick-start)
@@ -19,7 +19,7 @@ See [docs/architecture.md](docs/architecture.md) for the v1 architecture design 
 Supported platforms: Linux and macOS, `x86_64` and `arm64` (Windows via WSL2).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/thuupx/context-explorer/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/undevable/context-explorer/main/install.sh | sh
 ```
 
 The script downloads the prebuilt `cx` + `cxd` binaries for your platform from GitHub Releases (verifying the SHA-256), installs them to `~/.local/bin`, and creates `~/.config/cx/config.yaml`. If no prebuilt binary is available it builds from source with `cargo`.

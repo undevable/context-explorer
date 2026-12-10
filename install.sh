@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install `cx` (MCP bridge) and `cxd` (engine daemon) on Linux or macOS.
 #
-#   curl -fsSL https://raw.githubusercontent.com/thuupx/context-explorer/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/undevable/context-explorer/main/install.sh | sh
 #   ./install.sh --from-source              # build from a local checkout / fresh clone
 #   ./install.sh --version v0.1.0 --dir /usr/local/bin
 #   ./install.sh --uninstall
@@ -9,7 +9,7 @@
 # Environment overrides: CX_VERSION, CX_INSTALL_DIR, CX_REPO, GITHUB_TOKEN (private repo / rate limits).
 set -eu
 
-REPO="${CX_REPO:-thuupx/context-explorer}"
+REPO="${CX_REPO:-undevable/context-explorer}"
 VERSION="${CX_VERSION:-latest}"
 INSTALL_DIR="${CX_INSTALL_DIR:-$HOME/.local/bin}"
 FROM_SOURCE=0
