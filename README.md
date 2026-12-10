@@ -36,13 +36,34 @@ While the repository is private, pass a token: `curl -fsSL -H "Authorization: Be
 
 ## Quick Start
 
-1. Edit `~/.config/cx/config.yaml`: add your repositories to `workspaces.allow` and choose a model backend (see [`config.example.yaml`](config.example.yaml)).
+1. Allow the repositories `cx` may index and pick a model backend:
+   ```bash
+   cd ~/code/my-repo && cx add          # or: cx add ~/code/a ~/code/b
+   cx config set model.backend remote   # ollama | remote | sglang | vllm | mock
+   cx config set model.url https://your-gateway.example.com
+   cx config set model.api_key_env MY_API_KEY_VAR
+   ```
 2. Register `cx mcp` as an MCP stdio server in your agent client. The bridge starts `cxd` on demand.
    ```bash
    claude mcp add cx -- cx mcp        # Claude Code
    ```
    Zed / other clients: command `cx`, args `["mcp"]`.
 3. Check the daemon with `cx status`, or watch it live with `cx top`.
+
+### Managing config
+
+Config changes apply to a running `cxd` immediately: no MCP server or agent restart needed. The CLI notifies the daemon after each edit, and `cxd` also watches `~/.config/cx/config.yaml`, so manual edits apply within about 1s. Invalid edits are rejected and the previous config stays active.
+
+| Command | Effect |
+|---|---|
+| `cx add [PATH...]` / `cx rm [PATH...]` | Allow / remove workspace roots (default: current directory) |
+| `cx list` | List allowed workspaces |
+| `cx config show` / `cx config get <key>` | Print the effective config or one value (secrets masked) |
+| `cx config set <key> <value>` | Validate and set a value, e.g. `cx config set limits.deadline_ms 5000` |
+| `cx config unset <key>` | Restore the default for a key |
+| `cx config path` / `cx reload` | Print the config path / force the daemon to re-read it |
+
+`daemon.socket`, `index.*` and `limits.max_concurrent_model_requests` only take effect after `cx shutdown`; the next MCP call restarts `cxd`. All other keys apply live. See [`config.example.yaml`](config.example.yaml) for every option.
 
 ## Development
 

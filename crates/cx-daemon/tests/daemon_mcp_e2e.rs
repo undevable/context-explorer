@@ -215,3 +215,100 @@ async fn daemon_unix_socket_permissions_handshake_and_mcp_tools_roundtrip() {
 
     daemon_task.await.unwrap();
 }
+
+#[tokio::test]
+async fn config_changes_hot_reload_without_restart() {
+    use cx_core::config_edit::ConfigDocument;
+    use cx_daemon::reload::ConfigWatcher;
+    use cx_daemon::server::run_daemon_with_config;
+
+    let ws = TempDir::new().unwrap();
+    std::fs::write(ws.path().join("lib.rs"), "pub fn hot_reload_marker() {}\n").unwrap();
+
+    let run_dir = TempDir::new().unwrap();
+    let sock_path = run_dir.path().join("sock").join("cxd.sock");
+    let cfg_path = run_dir.path().join("config.yaml");
+
+    let mut doc = ConfigDocument::load(&cfg_path).unwrap();
+    doc.set("daemon.socket", &sock_path.display().to_string())
+        .unwrap();
+    doc.set("model.backend", "mock").unwrap();
+    doc.set("model.warmup_on_start", "false").unwrap();
+    doc.save().unwrap();
+
+    let cfg = Config::load(Some(&cfg_path)).unwrap();
+    let svc = Arc::new(EngineService::new(cfg));
+    let watcher = Arc::new(ConfigWatcher::new(cfg_path.clone(), None));
+    let shutdown = Arc::new(Notify::new());
+    let (s, sd) = (sock_path.clone(), Arc::clone(&shutdown));
+    let daemon_task = tokio::spawn(async move {
+        run_daemon_with_config(svc, s, sd, Some(watcher))
+            .await
+            .unwrap();
+    });
+    for _ in 0..50 {
+        if sock_path.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let stream = UnixStream::connect(&sock_path).await.unwrap();
+    let (rh, mut wh) = stream.into_split();
+    let mut reader = BufReader::new(rh);
+    let overview = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "workspace_overview", "arguments": {"workspace_root": ws.path().display().to_string()}}
+    });
+
+    let denied = rpc_call(&mut reader, &mut wh, overview.clone()).await;
+    assert_eq!(denied.result.unwrap()["isError"], true);
+
+    // `cx add` path: edit the file only; the daemon's poller must pick it up.
+    let mut doc = ConfigDocument::load(&cfg_path).unwrap();
+    assert!(doc.add_workspace(ws.path()).unwrap());
+    doc.save().unwrap();
+    let mut allowed = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let r = rpc_call(&mut reader, &mut wh, overview.clone()).await;
+        if r.result.unwrap()["isError"] == false {
+            allowed = true;
+            break;
+        }
+    }
+    assert!(allowed, "workspace added to config was not hot-reloaded");
+
+    // Explicit `cx/reload` reports live vs restart-only changes.
+    let mut doc = ConfigDocument::load(&cfg_path).unwrap();
+    doc.set("limits.deadline_ms", "4500").unwrap();
+    doc.set("index.max_file_bytes", "2048").unwrap();
+    doc.save().unwrap();
+    let reload = rpc_call(
+        &mut reader,
+        &mut wh,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "cx/reload", "params": {}}),
+    )
+    .await
+    .result
+    .unwrap();
+    let changed: Vec<String> = serde_json::from_value(reload["changed"].clone()).unwrap();
+    let restart: Vec<String> = serde_json::from_value(reload["restart_required"].clone()).unwrap();
+    assert!(changed.contains(&"limits".to_string()));
+    assert_eq!(restart, vec!["index".to_string()]);
+
+    // Invalid edits are rejected and the previous config stays active.
+    std::fs::write(&cfg_path, "limits: [not, a, mapping]\n").unwrap();
+    let bad = rpc_call(
+        &mut reader,
+        &mut wh,
+        json!({"jsonrpc": "2.0", "id": 3, "method": "cx/reload", "params": {}}),
+    )
+    .await;
+    assert!(bad.error.is_some());
+    let still = rpc_call(&mut reader, &mut wh, overview.clone()).await;
+    assert_eq!(still.result.unwrap()["isError"], false);
+
+    shutdown.notify_one();
+    let _ = tokio::time::timeout(Duration::from_secs(5), daemon_task).await;
+}

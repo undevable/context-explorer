@@ -1,4 +1,5 @@
 pub mod config;
+pub mod config_edit;
 pub mod exclusions;
 pub mod hash;
 pub mod metrics;

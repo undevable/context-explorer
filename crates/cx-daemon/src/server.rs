@@ -14,11 +14,26 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
+use crate::reload::ConfigWatcher;
+
+const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Run `cxd` bound to `socket_path` until shutdown or idle exit (§8.5, §11.1).
 pub async fn run_daemon(
     service: Arc<EngineService>,
     socket_path: PathBuf,
     shutdown_notify: Arc<Notify>,
+) -> anyhow::Result<()> {
+    run_daemon_with_config(service, socket_path, shutdown_notify, None).await
+}
+
+/// Like [`run_daemon`], additionally hot-reloading config changes from `watcher`
+/// (polled every second and on demand via `cx/reload`).
+pub async fn run_daemon_with_config(
+    service: Arc<EngineService>,
+    socket_path: PathBuf,
+    shutdown_notify: Arc<Notify>,
+    watcher: Option<Arc<ConfigWatcher>>,
 ) -> anyhow::Result<()> {
     prepare_socket_dir(&socket_path)?;
     if socket_path.exists() {
@@ -55,6 +70,25 @@ pub async fn run_daemon(
         }
     });
 
+    let reload_task = watcher.clone().map(|w| {
+        let svc = Arc::clone(&service);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(CONFIG_POLL_INTERVAL);
+            loop {
+                interval.tick().await;
+                match w.poll(&svc) {
+                    Some(Err(e)) => {
+                        warn!(error = %e, path = %w.path().display(), "config change rejected; keeping previous config")
+                    }
+                    Some(Ok(report)) if !report.restart_required.is_empty() => {
+                        warn!(keys = ?report.restart_required, "config keys changed that need a cxd restart")
+                    }
+                    _ => {}
+                }
+            }
+        })
+    });
+
     let my_uid = unsafe { libc::geteuid() };
     let mut active_conns: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
 
@@ -83,8 +117,9 @@ pub async fn run_daemon(
 
                         let svc = Arc::clone(&service);
                         let sd = Arc::clone(&shutdown_notify);
+                        let w = watcher.clone();
                         active_conns.spawn(async move {
-                            if let Err(e) = handle_connection(stream, svc, sd).await {
+                            if let Err(e) = handle_connection(stream, svc, sd, w).await {
                                 warn!(error = %e, "connection closed with error");
                             }
                         });
@@ -99,6 +134,9 @@ pub async fn run_daemon(
     }
 
     house_task.abort();
+    if let Some(t) = reload_task {
+        t.abort();
+    }
     let _ = std::fs::remove_file(&socket_path);
     let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !active_conns.is_empty() {
@@ -134,6 +172,7 @@ async fn handle_connection(
     stream: UnixStream,
     service: Arc<EngineService>,
     shutdown_notify: Arc<Notify>,
+    watcher: Option<Arc<ConfigWatcher>>,
 ) -> anyhow::Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
@@ -192,10 +231,31 @@ async fn handle_connection(
                 write_json_line(&mut write_half, &resp).await?;
                 break;
             }
+            "cx/reload" => match &watcher {
+                Some(w) => match w.reload(&service) {
+                    Ok(report) => JsonRpcResponse::ok(
+                        id,
+                        json!({
+                            "config_path": w.path(),
+                            "changed": report.changed,
+                            "restart_required": report.restart_required,
+                        }),
+                    ),
+                    Err(e) => JsonRpcResponse::err(id, -32602, format!("{e:#}"), None),
+                },
+                None => JsonRpcResponse::err(
+                    id,
+                    -32601,
+                    "config hot reload is not enabled for this daemon",
+                    None,
+                ),
+            },
             "cx/status" => {
                 let status = json!({
                     "protocol_version": PROTOCOL_VERSION,
                     "daemon_version": env!("CARGO_PKG_VERSION"),
+                    "config_path": watcher.as_ref().map(|w| w.path()),
+                    "workspaces": service.config().workspaces.allow.clone(),
                     "sessions": service.session_count(),
                     "worktrees": service.indexer.store().worktree_count(),
                     "lsp_servers": service.lsp.active_server_count(),

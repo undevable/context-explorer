@@ -16,6 +16,8 @@ use cx_core::types::{
 use cx_index::indexer::WorkspaceIndexer;
 use cx_index::store::IndexStore;
 use dashmap::DashMap;
+use parking_lot::RwLock;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -37,6 +39,17 @@ impl Drop for QueueGuard {
     }
 }
 
+/// Sections changed by [`EngineService::apply_config`] and those that still need a restart.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ConfigReloadReport {
+    pub changed: Vec<String>,
+    pub restart_required: Vec<String>,
+}
+
+fn section_changed<T: Serialize>(old: &T, new: &T) -> bool {
+    serde_json::to_value(old).ok() != serde_json::to_value(new).ok()
+}
+
 struct CachedExplore {
     output: ExploreCodebaseOutput,
     baseline_file_tokens: usize,
@@ -54,9 +67,9 @@ pub struct SessionInfo {
 /// Coordinates sessions, worktrees, machine-wide model queue, deadlines, degraded fallback,
 /// and cross-session result cache (§6.2, §8.1, §8.2, §11.2).
 pub struct EngineService {
-    pub config: Config,
+    config: RwLock<Arc<Config>>,
     pub indexer: Arc<WorkspaceIndexer>,
-    pub model: Arc<dyn DecisionModelPort>,
+    model: RwLock<Arc<dyn DecisionModelPort>>,
     pub normalizer: QueryNormalizer,
     pub retriever: CandidateRetriever,
     pub relevance: RelevanceEngine,
@@ -85,9 +98,9 @@ impl EngineService {
         let lsp = Arc::new(LspManager::new(config.lsp.clone()));
 
         Self {
-            config,
+            config: RwLock::new(Arc::new(config)),
             indexer,
-            model,
+            model: RwLock::new(model),
             normalizer: QueryNormalizer::new(),
             retriever: CandidateRetriever::new(),
             relevance: RelevanceEngine::new(ScoringThresholds::default()),
@@ -100,6 +113,82 @@ impl EngineService {
             last_session_disconnect: parking_lot::Mutex::new(None),
             started_at: Instant::now(),
         }
+    }
+
+    /// Current configuration snapshot (cheap `Arc` clone; replaced atomically on reload).
+    pub fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.config.read())
+    }
+
+    /// Current decision model adapter.
+    pub fn model(&self) -> Arc<dyn DecisionModelPort> {
+        Arc::clone(&self.model.read())
+    }
+
+    /// Apply a new configuration without restarting `cxd`.
+    ///
+    /// Workspaces, model, limits (except `max_concurrent_model_requests`), LSP, daemon idle
+    /// timers and observability apply immediately; `daemon.socket`, `index.*` and
+    /// `limits.max_concurrent_model_requests` need a daemon restart.
+    pub fn apply_config(&self, new: Config) -> ConfigReloadReport {
+        let old = self.config();
+        let mut report = ConfigReloadReport::default();
+
+        if section_changed(&old.workspaces, &new.workspaces) {
+            report.changed.push("workspaces".into());
+        }
+        if section_changed(&old.model, &new.model) {
+            report.changed.push("model".into());
+            let model = build_model_adapter(&new.model);
+            if new.model.warmup_on_start && !self.sessions.is_empty() {
+                let m = Arc::clone(&model);
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        let _ = m.warmup().await;
+                    });
+                }
+            }
+            *self.model.write() = model;
+        }
+        if section_changed(&old.limits, &new.limits) {
+            report.changed.push("limits".into());
+            if old.limits.max_concurrent_model_requests != new.limits.max_concurrent_model_requests
+            {
+                report
+                    .restart_required
+                    .push("limits.max_concurrent_model_requests".into());
+            }
+        }
+        if section_changed(&old.lsp, &new.lsp) {
+            report.changed.push("lsp".into());
+            self.lsp.set_config(new.lsp.clone());
+            if !new.lsp.enabled {
+                let lsp = Arc::clone(&self.lsp);
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move { lsp.shutdown_all().await });
+                }
+            }
+        }
+        if section_changed(&old.daemon, &new.daemon) {
+            report.changed.push("daemon".into());
+            if old.daemon.socket != new.daemon.socket {
+                report.restart_required.push("daemon.socket".into());
+            }
+        }
+        if section_changed(&old.index, &new.index) {
+            report.changed.push("index".into());
+            report.restart_required.push("index".into());
+        }
+        if section_changed(&old.observability, &new.observability) {
+            report.changed.push("observability".into());
+        }
+
+        if !report.changed.is_empty() {
+            self.result_cache.clear();
+            *self.config.write() = Arc::new(new);
+            info!(changed = ?report.changed, restart_required = ?report.restart_required, "config reloaded");
+        }
+        report
     }
 
     pub fn register_session(&self, client_name: String, pid: u32) -> String {
@@ -116,8 +205,8 @@ impl EngineService {
         *self.last_session_disconnect.lock() = None;
 
         // Fire-and-forget warm-up request if enabled (§8.5, §10).
-        if self.config.model.warmup_on_start {
-            let model = Arc::clone(&self.model);
+        if self.config().model.warmup_on_start {
+            let model = self.model();
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
                     let _ = model.warmup().await;
@@ -146,7 +235,7 @@ impl EngineService {
             .last_session_disconnect
             .lock()
             .unwrap_or(self.started_at);
-        idle_since.elapsed() >= self.config.daemon.idle_exit
+        idle_since.elapsed() >= self.config().daemon.idle_exit
     }
 
     pub fn evict_idle_worktrees(&self) -> usize {
@@ -157,7 +246,7 @@ impl EngineService {
         let evicted = self
             .indexer
             .store()
-            .evict_idle_worktrees(self.config.daemon.worktree_idle_evict, &active);
+            .evict_idle_worktrees(self.config().daemon.worktree_idle_evict, &active);
         for root in &evicted {
             self.indexer.stop_watcher(root);
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -182,14 +271,15 @@ impl EngineService {
         input: ExploreCodebaseInput,
     ) -> Result<ExploreCodebaseOutput, CxError> {
         let started = Instant::now();
-        let deadline = started + Duration::from_millis(self.config.limits.deadline_ms.max(200));
+        let config = self.config();
+        let deadline = started + Duration::from_millis(config.limits.deadline_ms.max(200));
 
         input
-            .validate(self.config.limits.client_max_output_tokens)
+            .validate(config.limits.client_max_output_tokens)
             .map_err(CxError::InvalidInput)?;
 
         let canonical_root =
-            validate_workspace_root(&input.workspace_root, &self.config.workspaces.allow)?;
+            validate_workspace_root(&input.workspace_root, &config.workspaces.allow)?;
 
         if let Some(sid) = session_id {
             if let Some(mut sess) = self.sessions.get_mut(sid) {
@@ -253,7 +343,7 @@ impl EngineService {
         let pinned_count = candidates.iter().filter(|c| c.pinned).count();
 
         // Lazily start LSP for the top code candidate's language without blocking.
-        if self.config.lsp.enabled {
+        if config.lsp.enabled {
             if let Some(lang) = candidates
                 .iter()
                 .find_map(|c| language_for_path(&c.block.file_path))
@@ -271,7 +361,7 @@ impl EngineService {
             let queued_before = self.queued_requests.fetch_add(1, Ordering::SeqCst);
             let _queue_guard = QueueGuard(Arc::clone(&self.queued_requests));
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let max_conc = self.config.limits.max_concurrent_model_requests.max(1);
+            let max_conc = config.limits.max_concurrent_model_requests.max(1);
             // Estimate ~600ms per queued batch ahead of us; if wait would blow deadline, degrade immediately.
             let batches_ahead = queued_before / max_conc;
             let est_wait = Duration::from_millis((batches_ahead as u64) * 600);
@@ -290,15 +380,16 @@ impl EngineService {
 
                 match acquire {
                     Ok(Ok(_permit)) => {
+                        let model = self.model();
                         let req = ScoreRequest {
-                            model: self.model.as_ref(),
+                            model: model.as_ref(),
                             retriever: &self.retriever,
                             query: &normalized,
                             task_type: input.task_type,
                             snapshot: &snapshot,
                             candidates: &candidates,
                             deadline,
-                            trace_dir: self.config.observability.trace_dir.as_deref(),
+                            trace_dir: config.observability.trace_dir.as_deref(),
                         };
                         match self.relevance.score_candidates(req).await {
                             Ok(o) => o,
@@ -318,7 +409,7 @@ impl EngineService {
         };
 
         // 3. Optional LSP enrichment + context assembly from disk (§8.1).
-        let lsp_related = if self.config.lsp.enabled {
+        let lsp_related = if config.lsp.enabled {
             let remaining = deadline.saturating_duration_since(Instant::now());
             self.lsp
                 .enrich_blocks(
@@ -421,7 +512,7 @@ impl EngineService {
     ) -> Result<ResolveSymbolOutput, CxError> {
         input.validate().map_err(CxError::InvalidInput)?;
         let canonical_root =
-            validate_workspace_root(&input.workspace_root, &self.config.workspaces.allow)?;
+            validate_workspace_root(&input.workspace_root, &self.config().workspaces.allow)?;
 
         if let Some(sid) = session_id {
             if let Some(mut sess) = self.sessions.get_mut(sid) {
@@ -449,7 +540,7 @@ impl EngineService {
     ) -> Result<WorkspaceOverviewOutput, CxError> {
         input.validate().map_err(CxError::InvalidInput)?;
         let canonical_root =
-            validate_workspace_root(&input.workspace_root, &self.config.workspaces.allow)?;
+            validate_workspace_root(&input.workspace_root, &self.config().workspaces.allow)?;
 
         if let Some(sid) = session_id {
             if let Some(mut sess) = self.sessions.get_mut(sid) {

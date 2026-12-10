@@ -1,6 +1,7 @@
 use clap::Parser;
 use cx_core::config::Config;
-use cx_daemon::server::run_daemon;
+use cx_daemon::reload::ConfigWatcher;
+use cx_daemon::server::run_daemon_with_config;
 use cx_engine::scheduler::EngineService;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,9 +32,14 @@ async fn main() -> anyhow::Result<()> {
 
     let args = Args::parse();
     let mut cfg = Config::load(args.config.as_deref())?;
-    if let Some(sock) = args.socket {
-        cfg.daemon.socket = sock.display().to_string();
+    let socket_override = args.socket.map(|s| s.display().to_string());
+    if let Some(sock) = &socket_override {
+        cfg.daemon.socket = sock.clone();
     }
+    let watcher = Arc::new(ConfigWatcher::new(
+        Config::resolve_path(args.config.as_deref()),
+        socket_override,
+    ));
 
     let socket_path = cfg.resolved_socket_path();
     let service = Arc::new(EngineService::new(cfg));
@@ -63,5 +69,5 @@ async fn main() -> anyhow::Result<()> {
         sd_sig.notify_one();
     });
 
-    run_daemon(service, socket_path, shutdown).await
+    run_daemon_with_config(service, socket_path, shutdown, Some(watcher)).await
 }

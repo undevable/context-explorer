@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "cx-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "cx-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -322,20 +322,23 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
+ "tempfile",
  "thiserror",
 ]
 
 [[package]]
 name = "cx-daemon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
  "cx-core",
  "cx-engine",
  "libc",
+ "parking_lot",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tracing",
@@ -344,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "cx-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -366,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "cx-index"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cx-core",

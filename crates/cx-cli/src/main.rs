@@ -1,4 +1,5 @@
 mod bridge;
+mod config_cmd;
 mod tui;
 
 use clap::{Parser, Subcommand};
@@ -50,6 +51,21 @@ enum Commands {
     },
     /// Request graceful shutdown of the running `cxd` daemon.
     Shutdown,
+    /// Allow workspace roots (default: current directory); applies live to a running `cxd`.
+    Add { paths: Vec<PathBuf> },
+    /// Remove workspace roots (default: current directory); applies live to a running `cxd`.
+    #[command(alias = "rm")]
+    Remove { paths: Vec<PathBuf> },
+    /// List allowed workspace roots (`!` marks paths that no longer exist).
+    #[command(alias = "ls")]
+    List,
+    /// Read or change configuration values; changes apply live to a running `cxd`.
+    Config {
+        #[command(subcommand)]
+        action: config_cmd::ConfigCommand,
+    },
+    /// Make the running `cxd` re-read its config file now.
+    Reload,
     /// Write a default YAML configuration file to `~/.config/cx/config.yaml` (or `--output`).
     ConfigInit {
         #[arg(long)]
@@ -71,12 +87,34 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+    let target = config_cmd::Target {
+        config_path: Config::resolve_path(cli.config.as_deref()),
+        socket_override: cli.socket.as_deref(),
+    };
+    // Config-editing commands must work even when the current file is invalid.
+    let command = match cli.command {
+        Commands::Add { paths } => return config_cmd::add(&target, &paths).await,
+        Commands::Remove { paths } => return config_cmd::remove(&target, &paths).await,
+        Commands::List => return config_cmd::list(&target),
+        Commands::Config { action } => return config_cmd::run(&target, action).await,
+        other => other,
+    };
+
     let mut cfg = Config::load(cli.config.as_deref())?;
-    if let Some(sock) = cli.socket {
+    if let Some(sock) = &cli.socket {
         cfg.daemon.socket = sock.display().to_string();
     }
 
-    match cli.command {
+    match command {
+        Commands::Add { .. }
+        | Commands::Remove { .. }
+        | Commands::List
+        | Commands::Config { .. } => {
+            unreachable!("config-editing commands return early")
+        }
+        Commands::Reload => {
+            config_cmd::reload_daemon(&cfg.resolved_socket_path(), None).await;
+        }
         Commands::Mcp {
             client_name,
             daemon_bin,

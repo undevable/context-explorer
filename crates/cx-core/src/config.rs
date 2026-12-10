@@ -273,15 +273,23 @@ impl Config {
         }
     }
 
+    fn explicit_path(explicit: Option<&Path>) -> Option<PathBuf> {
+        explicit.map(PathBuf::from).or_else(|| {
+            std::env::var_os("CX_CONFIG")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+    }
+
+    /// Config file path in priority order: explicit `--config`, `$CX_CONFIG`, default path.
+    pub fn resolve_path(explicit: Option<&Path>) -> PathBuf {
+        Self::explicit_path(explicit).unwrap_or_else(Self::default_config_path)
+    }
+
     /// Load config from an explicit path, `$CX_CONFIG`, or default path;
     /// falls back to defaults only when no explicit path was given and default file does not exist.
     pub fn load(explicit: Option<&Path>) -> anyhow::Result<Self> {
-        let explicit_env = std::env::var_os("CX_CONFIG")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from);
-        let explicit_path = explicit.map(PathBuf::from).or(explicit_env);
-
-        let mut cfg = if let Some(path) = explicit_path {
+        let mut cfg = if let Some(path) = Self::explicit_path(explicit) {
             if !path.exists() {
                 anyhow::bail!("config file not found: {}", path.display());
             }

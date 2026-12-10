@@ -329,7 +329,7 @@ impl LspClient {
 
 /// Manages per-(workspace, language) LSP servers with non-blocking startup and strict timeouts.
 pub struct LspManager {
-    config: LspConfig,
+    config: parking_lot::RwLock<LspConfig>,
     clients: DashMap<(PathBuf, String), Arc<LspClient>>,
     unavailable: DashSet<(PathBuf, String)>,
 }
@@ -337,10 +337,16 @@ pub struct LspManager {
 impl LspManager {
     pub fn new(config: LspConfig) -> Self {
         Self {
-            config,
+            config: parking_lot::RwLock::new(config),
             clients: DashMap::new(),
             unavailable: DashSet::new(),
         }
+    }
+
+    /// Replace LSP settings at runtime; servers that failed before are retried.
+    pub fn set_config(&self, config: LspConfig) {
+        *self.config.write() = config;
+        self.unavailable.clear();
     }
 
     pub fn active_server_count(&self) -> usize {
@@ -349,7 +355,7 @@ impl LspManager {
 
     /// Lazily start an LSP server for `(canonical_root, lang)` in the background.
     pub fn ensure_started(&self, canonical_root: &Path, lang: &str) -> Option<Arc<LspClient>> {
-        if !self.config.enabled {
+        if !self.config.read().enabled {
             return None;
         }
         let key = (canonical_root.to_path_buf(), lang.to_string());
@@ -366,6 +372,7 @@ impl LspManager {
 
         let cmd_parts = self
             .config
+            .read()
             .servers
             .get(lang)
             .cloned()
@@ -405,12 +412,15 @@ impl LspManager {
         scored: &[ScoredBlock],
         remaining: Duration,
     ) -> Vec<(Block, String)> {
-        if !self.config.enabled || remaining <= Duration::from_millis(200) {
+        let (enabled, timeout_ms) = {
+            let cfg = self.config.read();
+            (cfg.enabled, cfg.request_timeout_ms)
+        };
+        if !enabled || remaining <= Duration::from_millis(200) {
             return Vec::new();
         }
 
-        let per_req_timeout =
-            Duration::from_millis(self.config.request_timeout_ms.max(100)).min(remaining / 3);
+        let per_req_timeout = Duration::from_millis(timeout_ms.max(100)).min(remaining / 3);
         if per_req_timeout.is_zero() {
             return Vec::new();
         }

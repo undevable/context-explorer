@@ -175,7 +175,7 @@ say "Installed $("$INSTALL_DIR/cx" --version 2>/dev/null || echo cx) to $INSTALL
 
 config_path="$HOME/.config/cx/config.yaml"
 if [ "$INIT_CONFIG" -eq 1 ] && [ ! -f "$config_path" ]; then
-  "$INSTALL_DIR/cx" config-init --output "$config_path" >/dev/null && say "Created $config_path (add your repos to workspaces.allow)"
+  "$INSTALL_DIR/cx" config-init --output "$config_path" >/dev/null && say "Created $config_path"
 fi
 
 case ":$PATH:" in
@@ -186,7 +186,9 @@ esac
 cat <<EOF
 
 Next steps:
-  1. Edit $config_path: add workspace roots to workspaces.allow and pick a model backend.
+  1. Allow a repo and pick a model backend (applies live, no restart):
+       cx add ~/code/my-repo
+       cx config set model.backend ollama   # or remote / sglang / vllm
   2. Register the MCP server in your agent, e.g.:
        claude mcp add cx -- cx mcp
      (Zed / other clients: stdio command "cx", args ["mcp"])
