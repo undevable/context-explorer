@@ -47,10 +47,13 @@ Each task provides an engineering `intent`, `task_type`, and ground-truth `expec
 
 ### Reference Results (`@cf/cloudflare/clef-flash`, release build, LSP off, `grep-top-k=5`)
 
-| Suite | Tasks | Sym Recall (Any / Full) | File Recall (`cx` vs `grep+read`) | MRR | Avg Tokens (`cx` vs `grep+read` / `oracle`) | Token Savings vs `grep+read` | Latency (avg / p95) | Degraded |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `context-explorer` (42 files, 124.6k tok) | 8 | 91.7% / 91.7% | 100.0% vs 100.0% | 1.00 | 3,094 vs 25,312 / 4,837 | **+87.8%** (+36.0% vs oracle) | 696ms / 918ms | 0.0% |
-| `sharkdp/fd` (25 files, 91.8k tok) | 5 | 100.0% / 92.9% | 90.9% vs 95.0% | 0.90 | 3,483 vs 55,396 / 12,159 | **+93.7%** (+71.4% vs oracle) | 739ms / 855ms | 0.0% |
+| Suite (Language) | Repo Size | Tasks | Sym Recall (Any / Full) | File Recall (`cx` vs `grep+read`) | MRR | Avg Tokens (`cx` vs `grep+read` / `oracle`) | Token Savings vs `grep+read` | Latency (avg / p95) | Degraded |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `context-explorer` (Rust) | 42 files, 124.6k tok | 8 | 100.0% / 91.7% | 100.0% vs 100.0% | 1.00 | 2,948 vs 25,312 / 4,837 | **+88.4%** (+39.1% vs oracle) | 720ms / 1309ms | 0.0% |
+| `sharkdp/fd` (Rust) | 25 files, 91.8k tok | 5 | 100.0% / 92.9% | 90.9% vs 95.0% | 0.90 | 3,483 vs 55,396 / 12,159 | **+93.7%** (+71.4% vs oracle) | 750ms / 864ms | 0.0% |
+| `gin-gonic/gin` (Go) | 99 files, 213.8k tok | 5 | 100.0% / 80.0% | 100.0% vs 100.0% | 1.00 | 2,205 vs 68,643 / 6,623 | **+96.8%** (+66.7% vs oracle) | 630ms / 727ms | 0.0% |
+| `honojs/hono` (TypeScript) | 391 files, 919.9k tok | 5 | 75.0% / 62.5% | 100.0% vs 20.0% | 0.80 | 2,634 vs 61,284 / 2,915 | **+95.7%** (+9.6% vs oracle) | 809ms / 1137ms | 0.0% |
+| `fastapi/fastapi` (Python) | 1,243 files, 1.46M tok | 5 | 85.7% / 57.1% | 100.0% vs 100.0% | 0.82 | 3,199 vs 131,750 / 24,483 | **+97.6%** (+86.9% vs oracle) | 759ms / 954ms | 0.0% |
 
 ### Running the Benchmark
 

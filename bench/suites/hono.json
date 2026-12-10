@@ -1,0 +1,85 @@
+{
+  "name": "honojs-hono",
+  "description": "External public TypeScript repository benchmark (honojs/hono)",
+  "repo_url": "https://github.com/honojs/hono.git",
+  "tasks": [
+    {
+      "id": "HN-1",
+      "name": "Middleware composition and next() dispatch chain",
+      "input": {
+        "intent": "Explain how middleware functions are composed and executed in order with next() and error handling",
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "src/compose.ts::compose"
+      ],
+      "expected_files": [
+        "src/compose.ts"
+      ]
+    },
+    {
+      "id": "HN-2",
+      "name": "Cookie reading and Set-Cookie serialization",
+      "input": {
+        "intent": "Fix bug in cookie parsing and setting HTTP response Set-Cookie headers with prefix options",
+        "task_type": "bugfix",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "src/helper/cookie/index.ts::getCookie",
+        "src/helper/cookie/index.ts::setCookie"
+      ],
+      "expected_files": [
+        "src/helper/cookie/index.ts"
+      ]
+    },
+    {
+      "id": "HN-3",
+      "name": "Server-Sent Events (SSE) response streaming",
+      "input": {
+        "intent": "Inspect how streamSSE creates a Server-Sent Events streaming response and writes SSE messages",
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "src/helper/streaming/sse.ts::streamSSE"
+      ],
+      "expected_files": [
+        "src/helper/streaming/sse.ts"
+      ]
+    },
+    {
+      "id": "HN-4",
+      "name": "Context response construction and headers",
+      "input": {
+        "intent": "Add a new response helper method on Context to set response headers and status codes",
+        "task_type": "feature",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "src/context.ts::Context::#newResponse",
+        "src/context.ts::Context::header"
+      ],
+      "expected_files": [
+        "src/context.ts"
+      ]
+    },
+    {
+      "id": "HN-5",
+      "name": "Route registration and HTTP request dispatch",
+      "input": {
+        "intent": "Refactor how HonoBase registers routes and dispatches incoming fetch requests to matched handlers",
+        "task_type": "refactor",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "src/hono-base.ts::Hono::#addRoute",
+        "src/hono-base.ts::Hono::#dispatch"
+      ],
+      "expected_files": [
+        "src/hono-base.ts"
+      ]
+    }
+  ]
+}

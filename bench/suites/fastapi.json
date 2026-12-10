@@ -1,0 +1,84 @@
+{
+  "name": "fastapi-fastapi",
+  "description": "External public Python repository benchmark (fastapi/fastapi)",
+  "repo_url": "https://github.com/fastapi/fastapi.git",
+  "tasks": [
+    {
+      "id": "FA-1",
+      "name": "Dependency injection graph resolution",
+      "input": {
+        "intent": "Explain how FastAPI resolves nested dependencies, caches results, and handles async generators in solve_dependencies",
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "fastapi/dependencies/utils.py::solve_dependencies"
+      ],
+      "expected_files": [
+        "fastapi/dependencies/utils.py"
+      ]
+    },
+    {
+      "id": "FA-2",
+      "name": "JSON-compatible object encoding",
+      "input": {
+        "intent": "Fix bug in jsonable_encoder when serializing nested dataclasses, enums, or Pydantic models to JSON-compatible dicts",
+        "task_type": "bugfix",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "fastapi/encoders.py::jsonable_encoder"
+      ],
+      "expected_files": [
+        "fastapi/encoders.py"
+      ]
+    },
+    {
+      "id": "FA-3",
+      "name": "OpenAPI schema generation from routes",
+      "input": {
+        "intent": "Inspect how get_openapi generates the OpenAPI schema paths, components, and operation metadata",
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "fastapi/openapi/utils.py::get_openapi",
+        "fastapi/openapi/utils.py::get_openapi_path"
+      ],
+      "expected_files": [
+        "fastapi/openapi/utils.py"
+      ]
+    },
+    {
+      "id": "FA-4",
+      "name": "Route request handler and response serialization",
+      "input": {
+        "intent": "Refactor how APIRoute builds its ASGI request handler and validates/serializes endpoint responses",
+        "task_type": "refactor",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "fastapi/routing.py::get_request_handler",
+        "fastapi/routing.py::serialize_response"
+      ],
+      "expected_files": [
+        "fastapi/routing.py"
+      ]
+    },
+    {
+      "id": "FA-5",
+      "name": "OAuth2PasswordBearer token extraction",
+      "input": {
+        "intent": "Add an option to OAuth2PasswordBearer for customizing missing bearer Authorization header errors",
+        "task_type": "feature",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "fastapi/security/oauth2.py::OAuth2PasswordBearer"
+      ],
+      "expected_files": [
+        "fastapi/security/oauth2.py"
+      ]
+    }
+  ]
+}

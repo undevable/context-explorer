@@ -1,0 +1,87 @@
+{
+  "name": "gin-gonic-gin",
+  "description": "External public Go repository benchmark (gin-gonic/gin)",
+  "repo_url": "https://github.com/gin-gonic/gin.git",
+  "tasks": [
+    {
+      "id": "GN-1",
+      "name": "Panic recovery middleware and broken pipe detection",
+      "input": {
+        "intent": "Explain how Recovery middleware catches panics, detects broken pipe errors, and logs stack traces",
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "recovery.go::Recovery",
+        "recovery.go::CustomRecoveryWithWriter"
+      ],
+      "expected_files": [
+        "recovery.go"
+      ]
+    },
+    {
+      "id": "GN-2",
+      "name": "Radix tree route insertion and lookup",
+      "input": {
+        "intent": "Fix bug in radix tree route matching and parameter extraction during getValue and addRoute",
+        "task_type": "bugfix",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "tree.go::node::addRoute",
+        "tree.go::node::getValue"
+      ],
+      "expected_files": [
+        "tree.go"
+      ]
+    },
+    {
+      "id": "GN-3",
+      "name": "Context middleware chain Next and Abort",
+      "input": {
+        "intent": "Inspect how Context executes middleware handlers sequentially with Next and stops execution with Abort",
+        "task_type": "explain",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "context.go::Context::Next",
+        "context.go::Context::Abort"
+      ],
+      "expected_files": [
+        "context.go"
+      ]
+    },
+    {
+      "id": "GN-4",
+      "name": "Engine HTTP request dispatch and Context pooling",
+      "input": {
+        "intent": "Refactor how Engine ServeHTTP acquires a Context from sync.Pool and dispatches via handleHTTPRequest",
+        "task_type": "refactor",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "gin.go::Engine::ServeHTTP",
+        "gin.go::Engine::handleHTTPRequest"
+      ],
+      "expected_files": [
+        "gin.go"
+      ]
+    },
+    {
+      "id": "GN-5",
+      "name": "JSON request body binding and validation",
+      "input": {
+        "intent": "Add an option to JSON request body binding to control UseNumber and DisallowUnknownFields decoding",
+        "task_type": "feature",
+        "token_budget": 5000
+      },
+      "expected_symbols": [
+        "binding/json.go::jsonBinding::Bind",
+        "binding/json.go::decodeJSON"
+      ],
+      "expected_files": [
+        "binding/json.go"
+      ]
+    }
+  ]
+}
