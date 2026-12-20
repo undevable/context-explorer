@@ -20,7 +20,7 @@ use parking_lot::RwLock;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -448,6 +448,10 @@ impl EngineService {
                 max_p_full: outcome.max_p_full,
             },
             blocks: assembly.blocks,
+            resolved_workspace_root: resolved_root_if_narrowed(
+                &input.workspace_root,
+                &canonical_root,
+            ),
             low_confidence_hint: outcome.low_confidence_hint,
         };
 
@@ -616,7 +620,20 @@ impl EngineService {
             languages,
             hub_files,
             directories,
+            resolved_workspace_root: resolved_root_if_narrowed(
+                &input.workspace_root,
+                &canonical_root,
+            ),
         })
+    }
+}
+
+/// The resolved root when `validate_workspace_root` narrowed a parent folder to an allowed
+/// repository inside it, so callers know which root `file_path`s are relative to.
+fn resolved_root_if_narrowed(requested: &str, canonical_root: &Path) -> Option<String> {
+    match std::fs::canonicalize(requested) {
+        Ok(req) if req == canonical_root => None,
+        _ => Some(canonical_root.display().to_string()),
     }
 }
 

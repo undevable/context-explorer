@@ -297,9 +297,11 @@ Retrieval signals are plug-ins behind a common interface. They run in two groups
 - **Seed signals** work from the query alone: lexical search over symbol names, signatures, rationale comments and bodies (field-weighted); fuzzy matching on paths and symbol names.
 - **Expansion signals** work from the top seeds: Git co-change, recent edits, import-graph neighbours, and hub modules when the task is architectural.
 
-Rankings are merged with **weighted Reciprocal Rank Fusion**, and scope hints apply a soft boost. Two rules override the fused ranking:
-- **Pinning:** blocks whose *name* exactly matches a symbol the agent supplied are always scored in the fine pass and never returned below `skeleton`. Pinning never applies to body text, and the number of pinned blocks is capped.
-- **Body-match bypass:** blocks with a strong lexical match *in the body* skip the coarse pass, so functions with generic names (`handle`, `process`) are judged on their content. The number of bypassed blocks is capped.
+Before searching, intent words are matched to identifiers in their base form: an inflected word ("dispatches", "dependencies", "parsing") also queries its base form when that form exists in the index vocabulary. Task verbs (`explain`, `add`, `refactor`, ...) are not search terms unless the agent passes them in `keywords_or_symbols`. A body-only lexical ranking is fused as its own seed signal, so long implementations whose names do not repeat the query words can still rise.
+
+Rankings are merged with **weighted Reciprocal Rank Fusion**, and scope hints apply a soft boost. Prose sections (Markdown and other doc chunks) are demoted, more strongly for non-`explain` tasks, and at most 12 of them enter the candidate set so translated or duplicated docs cannot crowd out code. Two rules override the fused ranking:
+- **Pinning:** blocks whose *name* exactly matches a symbol the agent supplied are always scored in the fine pass and never returned below `skeleton`. Identifier-shaped words written in the intent itself (`jsonable_encoder`, `getCookie`, `OAuth2PasswordBearer`) also pin, but only on a case-sensitive match against a code block. Pinning never applies to body text, and the number of pinned blocks is capped.
+- **Body-match bypass:** blocks with a strong lexical match *in the body* skip the coarse pass, so functions with generic names (`handle`, `process`) are judged on their content. The number of bypassed blocks is capped. Bypass only decides which pass scores a block; it does not move the block up the candidate order, which is also the degraded ranking.
 
 A further retrieval signal (for example, a small code-embedding retriever) can be added later behind the same interface without changing other components.
 
@@ -574,7 +576,7 @@ Errors are returned as MCP tool errors with a code and a message:
 
 | Code | When |
 |---|---|
-| `WORKSPACE_NOT_ALLOWED` | `workspace_root` not in the allowlist |
+| `WORKSPACE_NOT_ALLOWED` | `workspace_root` not in the allowlist; the message names the `cx add` command to allow it, or lists the allowed repositories when the path is a parent of several |
 | `PATH_OUTSIDE_ROOT` | Resolved path escapes the root |
 | `WORKSPACE_NOT_INDEXED` | First request for a workspace while indexing has not produced any blocks yet |
 | `INVALID_INPUT` | Schema violation |
@@ -666,6 +668,7 @@ lsp:
 
 ### 11.1. Security
 - `workspace_root` must be in the configured allowlist; every file access resolves `realpath` and is rejected if it leaves the root.
+- A `workspace_root` that is not allowed itself but is a parent folder of exactly one allowed root (an editor or agent workspace folder that wraps a single checkout) resolves to that allowed root, and the response carries `resolved_workspace_root` so paths stay unambiguous. A subdirectory of an allowed root keeps its own scope. Nothing outside the allowlist is ever indexed or read; a parent of several allowed roots is rejected with the list of candidates.
 - Secrets and generated code are excluded at indexing time (§7.5), so they can never appear in a response.
 - Both tools are read-only. The model daemon listens on localhost only.
 - The engine socket lives in a per-user directory with mode `0700`, the socket itself `0600`. On each connection the daemon checks the peer's user ID (`getpeereid`) and rejects other users.

@@ -88,7 +88,7 @@ Config changes apply to a running `cxd` immediately: no MCP server or agent rest
 
 | Command | Effect |
 |---|---|
-| `cx add [PATH...]` / `cx rm [PATH...]` | Allow / remove workspace roots (default: current directory) |
+| `cx add [PATH...]` / `cx rm [PATH...]` | Allow / remove workspace roots (default: current directory). Allowing a parent folder such as `~/code` covers every repository under it |
 | `cx list` | List allowed workspaces |
 | `cx config show` / `cx config get <key>` | Print the effective config or one value (secrets masked) |
 | `cx config set <key> <value>` | Validate and set a value, e.g. `cx config set limits.deadline_ms 5000` |
@@ -175,6 +175,10 @@ python3 bench/run_bench.py --deadline-ms 8000 --json-out /tmp/cx-bench.json
 
 # Run a single suite offline with the built-in MockDecisionModel (CI / smoke check)
 python3 bench/run_bench.py --backend mock --suite bench/suites/context_explorer.json
+
+# Retrieval-only ranking check (no daemon, no model): rank of each ground-truth symbol in the
+# candidate list plus R@5 / R@12 / R@64 and MRR. Pass SUITE WORKSPACE pairs; -v prints the top 8.
+cargo run --release -p cx-engine --example retrieval_eval -- bench/suites/context_explorer.json .
 ```
 
 To benchmark your own repository, add a JSON file under `bench/suites/` specifying either `"workspace": "path/to/repo"` or `"repo_url": "https://..."` along with ground-truth `tasks`.

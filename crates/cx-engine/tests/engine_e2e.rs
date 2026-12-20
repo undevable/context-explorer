@@ -960,3 +960,207 @@ async fn body_bypass_excludes_non_code_and_caps_slots() {
         );
     }
 }
+
+#[tokio::test]
+async fn parent_folder_resolves_to_single_allowed_repo_without_extra_setup() {
+    use cx_core::types::WorkspaceOverviewInput;
+
+    let parent = TempDir::new().unwrap();
+    let repo = parent.path().join("repo");
+    write_file(
+        &repo,
+        "src/billing.rs",
+        "pub fn compute_invoice_total(lines: &[u64]) -> u64 { lines.iter().sum() }\n",
+    );
+    write_file(
+        parent.path(),
+        "notes/other.rs",
+        "pub fn outside_repo() {}\n",
+    );
+    let svc = EngineService::new(make_config(&repo));
+    let repo_canon = fs::canonicalize(&repo).unwrap();
+
+    let input = |root: &Path| ExploreCodebaseInput {
+        intent: "how is the invoice total computed".into(),
+        keywords_or_symbols: vec![],
+        task_type: TaskType::Explain,
+        scope_hints: vec![],
+        workspace_root: root.display().to_string(),
+        token_budget: 2000,
+    };
+
+    let out = svc
+        .explore_codebase(None, input(parent.path()))
+        .await
+        .expect("parent folder of a single allowed repo must not be rejected");
+    assert_eq!(
+        out.resolved_workspace_root.as_deref(),
+        Some(repo_canon.to_str().unwrap())
+    );
+    assert!(out
+        .blocks
+        .iter()
+        .any(|b| b.symbol_id == "src/billing.rs::compute_invoice_total"));
+    assert!(out.blocks.iter().all(|b| !b.file_path.contains("notes/")));
+
+    let direct = svc.explore_codebase(None, input(&repo)).await.unwrap();
+    assert!(direct.resolved_workspace_root.is_none());
+
+    let overview = svc
+        .workspace_overview(
+            None,
+            WorkspaceOverviewInput {
+                workspace_root: parent.path().display().to_string(),
+                max_depth: 2,
+                max_entries: 10,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        overview.resolved_workspace_root.as_deref(),
+        Some(repo_canon.to_str().unwrap())
+    );
+
+    // The non-allowed sibling folder stays rejected, with a hint on how to allow it.
+    let err = svc
+        .explore_codebase(None, input(&parent.path().join("notes")))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "WORKSPACE_NOT_ALLOWED");
+    assert!(err.to_string().contains("cx add"), "{err}");
+}
+
+fn retrieve_ids(
+    root: &Path,
+    intent: &str,
+    task_type: TaskType,
+) -> Vec<cx_engine::retriever::Candidate> {
+    use cx_engine::normalizer::QueryNormalizer;
+    use cx_engine::retriever::CandidateRetriever;
+
+    let svc = EngineService::new(make_config(root));
+    let snap = svc
+        .indexer
+        .ensure_indexed_sync(&fs::canonicalize(root).unwrap());
+    let input = ExploreCodebaseInput {
+        workspace_root: root.display().to_string(),
+        intent: intent.into(),
+        task_type,
+        scope_hints: vec![],
+        keywords_or_symbols: vec![],
+        token_budget: 4000,
+    };
+    let q = QueryNormalizer::new().normalize(&input);
+    CandidateRetriever::new().retrieve(&q, task_type, &snap, 64)
+}
+
+#[tokio::test]
+async fn retrieval_matches_inflected_intent_words_and_intent_identifiers() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let mut bg = String::new();
+    for i in 0..30 {
+        bg.push_str(&format!(
+            "pub fn helper_{i}(x: i32) -> i32 {{ let incoming = x; incoming + {i} }}\n"
+        ));
+    }
+    write_file(root, "src/bg.rs", &bg);
+    write_file(
+        root,
+        "src/router.rs",
+        "pub struct Router;\nimpl Router {\n    pub fn dispatch(&self, path: &str) -> bool { path.is_empty() }\n    pub fn register(&self, path: &str) {}\n}\n",
+    );
+    write_file(
+        root,
+        "src/encode.rs",
+        "pub fn jsonable_encoder(v: &str) -> String { v.to_string() }\npub fn other_encoder(v: &str) -> String { v.to_string() }\n",
+    );
+    write_file(
+        root,
+        "docs/encoder.md",
+        "# jsonable_encoder\nThe jsonable_encoder converts values.\n",
+    );
+
+    // "dispatches"/"registered" only match identifiers through their base forms.
+    let cands = retrieve_ids(
+        root,
+        "Refactor how incoming paths are dispatches and registered",
+        TaskType::Refactor,
+    );
+    let rank = |id: &str| cands.iter().position(|c| c.block.symbol_id == id);
+    assert!(
+        rank("src/router.rs::Router::dispatch").is_some_and(|r| r < 3),
+        "dispatch should rank in the top 3: {:?}",
+        cands
+            .iter()
+            .take(5)
+            .map(|c| &c.block.symbol_id)
+            .collect::<Vec<_>>()
+    );
+    assert!(rank("src/router.rs::Router::register").is_some_and(|r| r < 5));
+
+    // An identifier written in the intent pins the matching code block, not the doc section.
+    let cands = retrieve_ids(
+        root,
+        "Fix bug in jsonable_encoder when serializing nested values",
+        TaskType::Bugfix,
+    );
+    let pinned: Vec<_> = cands.iter().filter(|c| c.pinned).collect();
+    assert_eq!(pinned.len(), 1, "{pinned:?}");
+    assert_eq!(pinned[0].block.symbol_id, "src/encode.rs::jsonable_encoder");
+    assert_eq!(cands[0].block.symbol_id, "src/encode.rs::jsonable_encoder");
+
+    // Body-bypass blocks keep their fused-score position instead of jumping ahead, so the
+    // degraded fallback ranks by relevance.
+    for w in cands.windows(2) {
+        assert!(
+            (w[0].pinned && !w[1].pinned)
+                || (w[0].pinned == w[1].pinned && w[0].rrf_score >= w[1].rrf_score),
+            "candidates must be ordered by pinned, then fused score"
+        );
+    }
+}
+
+#[tokio::test]
+async fn doc_sections_cannot_crowd_code_out_of_candidates() {
+    use cx_core::types::BlockKind;
+    use cx_engine::retriever::MAX_DOC_CANDIDATES;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    for lang in ["en", "de", "fr", "es", "ja", "ko", "pt", "ru", "tr", "zh"] {
+        let mut md = String::new();
+        for i in 0..4 {
+            md.push_str(&format!(
+                "## Request handler {i}\nThe request handler validates and serializes the endpoint response.\n\n"
+            ));
+        }
+        write_file(root, &format!("docs/{lang}/handler.md"), &md);
+    }
+    write_file(
+        root,
+        "src/routing.rs",
+        "pub fn get_request_handler() {}\npub fn serialize_response() {}\n",
+    );
+
+    let cands = retrieve_ids(
+        root,
+        "Refactor how the request handler validates and serializes endpoint responses",
+        TaskType::Refactor,
+    );
+    let docs = cands
+        .iter()
+        .filter(|c| matches!(c.block.kind, BlockKind::DocBlock))
+        .count();
+    assert!(docs <= MAX_DOC_CANDIDATES, "{docs} doc candidates");
+    for id in [
+        "src/routing.rs::get_request_handler",
+        "src/routing.rs::serialize_response",
+    ] {
+        assert!(
+            cands.iter().any(|c| c.block.symbol_id == id),
+            "{id} missing"
+        );
+    }
+}

@@ -46,6 +46,12 @@ impl WorktreeSnapshot {
         )
     }
 
+    /// Whether `term` occurs anywhere in the base or delta lexical vocabulary.
+    pub fn has_term(&self, term: &str) -> bool {
+        self.base_lexical.compiled.vocab.contains_key(term)
+            || self.delta_lexical.compiled.vocab.contains_key(term)
+    }
+
     pub fn block(&self, symbol_id: &str) -> Option<&Block> {
         if self.tombstones.contains(symbol_id) {
             return None;

@@ -39,7 +39,7 @@ Preserve these invariants when making changes:
    - Always call `compile()` after mutating a `LexicalIndex` before publishing it into `WorktreeState`.
 3. **Read-only & strictly confined:**
    - Never mutate workspace files.
-   - Every `workspace_root` must pass `validate_workspace_root` against `workspaces.allow`.
+   - Every `workspace_root` must pass `validate_workspace_root` against `workspaces.allow`. A parent folder of exactly one allowed root resolves to that root (reported as `resolved_workspace_root`); never resolve to anything outside the allowlist.
    - Every file read must pass `resolve_confined_path` (`canonicalize` / `realpath`).
    - Secrets (`.env*`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `*.keystore`, `**/secrets/**`, `**/credentials*`), generated/vendored dirs, binary files, and oversized files are excluded at index time and must remain invisible to every tool.
 4. **Always answers within deadline:** Model unavailability, loading, queue saturation, or timeout never fail an `explore_codebase` call — they return a degraded retrieval-only response with `degraded: true` and `degraded_reason`.
@@ -67,6 +67,12 @@ cargo test --workspace
 cargo test -p cx-engine --test engine_e2e
 cargo test -p cx-daemon --test daemon_mcp_e2e
 cargo test -p cx-cli --test cli_bridge_e2e
+```
+
+After changing retrieval or normalization (`retriever.rs`, `normalizer.rs`, `lexical.rs`), compare ranking before and after with the deterministic retrieval-only harness (no daemon, no model), using the same workspaces for both runs:
+
+```bash
+cargo run --release -p cx-engine --example retrieval_eval -- [-v] bench/suites/context_explorer.json . [SUITE.json WORKSPACE ...]
 ```
 
 After changing CLI/daemon protocol or MCP schemas, also verify the compiled `target/debug/cx mcp` binary against `target/debug/cxd` end-to-end over stdio.

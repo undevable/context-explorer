@@ -6,6 +6,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_PINNED: usize = 8;
 pub const MAX_BODY_BYPASS: usize = 4;
+/// Prose sections (Markdown, translated docs) may not crowd code out of the candidate list.
+pub const MAX_DOC_CANDIDATES: usize = 12;
 
 /// Output candidate emitted by `CandidateRetriever` (§8.1).
 #[derive(Debug, Clone)]
@@ -61,6 +63,8 @@ impl CandidateRetriever {
     ) -> Vec<Candidate> {
         let cap = limit.min(MAX_CANDIDATES);
         const RRF_K: f32 = 60.0;
+        let expanded = expand_inflections(query, snapshot);
+        let query = expanded.as_ref().unwrap_or(query);
 
         let mut scores: HashMap<String, f32> = HashMap::new();
         let mut reasons: HashMap<String, BTreeSet<Reason>> = HashMap::new();
@@ -79,6 +83,22 @@ impl CandidateRetriever {
             if hit.body_score > 1.5 {
                 body_bypass_candidates.push((hit.symbol_id.clone(), hit.body_score));
             }
+        }
+
+        // 1b. Seed signal: body-only lexical rank, so long implementations whose names do not
+        // repeat the query words (the usual answer to a behavioural intent) can still rise.
+        let mut body_ranked: Vec<&cx_index::lexical::LexicalHit> =
+            lex_hits.iter().filter(|h| h.body_score > 0.0).collect();
+        body_ranked.sort_by(|a, b| {
+            b.body_score
+                .partial_cmp(&a.body_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.symbol_id.cmp(&b.symbol_id))
+        });
+        let w_body = 0.8_f32;
+        for (rank, hit) in body_ranked.iter().enumerate() {
+            *scores.entry(hit.symbol_id.clone()).or_insert(0.0) +=
+                w_body / (RRF_K + (rank as f32) + 1.0);
         }
 
         // 2. Seed signal: fuzzy matching on paths and symbol names.
@@ -184,12 +204,14 @@ impl CandidateRetriever {
 
         // Exact-symbol pinning (§8.1): matches block *name* (never body text), capped.
         let mut pinned_ids: HashSet<String> = HashSet::new();
-        if !query.exact_symbols.is_empty() {
+        if !query.exact_symbols.is_empty() || !query.intent_symbols.is_empty() {
             let exact_lower: HashSet<String> = query
                 .exact_symbols
                 .iter()
                 .map(|s| s.to_ascii_lowercase())
                 .collect();
+            let intent_exact: HashSet<&str> =
+                query.intent_symbols.iter().map(String::as_str).collect();
             let mut matched: Vec<&Block> = snapshot
                 .blocks
                 .values()
@@ -204,6 +226,8 @@ impl CandidateRetriever {
                     exact_lower.contains(&bn)
                         || exact_lower.contains(&full_scoped)
                         || exact_lower.contains(&b.symbol_id.to_ascii_lowercase())
+                        || (intent_exact.contains(b.name.as_str())
+                            && !matches!(b.kind, BlockKind::DocBlock | BlockKind::ConfigBlock))
                 })
                 .collect();
             matched.sort_by(|a, b| {
@@ -282,12 +306,16 @@ impl CandidateRetriever {
                 if task_type != TaskType::Test && b.tags.contains(&BlockTag::Test) {
                     *sc *= 0.7;
                 } else if matches!(b.kind, BlockKind::DocBlock) {
-                    *sc *= 0.75;
+                    *sc *= match task_type {
+                        TaskType::Explain | TaskType::Architecture => 0.75,
+                        _ => 0.6,
+                    };
                 }
             }
         }
 
-        // Materialize and sort candidates.
+        // Materialize and sort candidates. Body-bypass only changes which pass scores a block,
+        // so it does not affect ordering (the degraded fallback ranks by this order).
         let mut candidates: Vec<Candidate> = scores
             .into_iter()
             .filter_map(|(sym_id, rrf_score)| {
@@ -308,7 +336,6 @@ impl CandidateRetriever {
         candidates.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
-                .then_with(|| b.body_bypass.cmp(&a.body_bypass))
                 .then_with(|| {
                     b.rrf_score
                         .partial_cmp(&a.rrf_score)
@@ -317,6 +344,14 @@ impl CandidateRetriever {
                 .then_with(|| a.block.symbol_id.cmp(&b.block.symbol_id))
         });
 
+        let mut docs = 0usize;
+        candidates.retain(|c| {
+            if c.pinned || !matches!(c.block.kind, BlockKind::DocBlock) {
+                return true;
+            }
+            docs += 1;
+            docs <= MAX_DOC_CANDIDATES
+        });
         candidates.truncate(cap);
         candidates
     }
@@ -375,6 +410,67 @@ fn fuzzy_match_signal(
             .then_with(|| a.0.cmp(&b.0))
     });
     scored.into_iter().take(limit).map(|(id, _)| id).collect()
+}
+
+/// Add vocabulary-verified base forms of inflected intent words ("dispatches" -> "dispatch",
+/// "dependencies" -> "dependency", "parsing" -> "parse") so natural-language intents match
+/// identifiers, which are usually written in their base form. Returns `None` when nothing was
+/// added.
+fn expand_inflections(
+    query: &NormalizedQuery,
+    snapshot: &WorktreeSnapshot,
+) -> Option<NormalizedQuery> {
+    let mut seen: HashSet<String> = query.terms.iter().cloned().collect();
+    let mut extra: Vec<String> = Vec::new();
+    for term in &query.terms {
+        if let Some(v) = inflection_variants(term)
+            .into_iter()
+            .find(|v| v.len() >= 3 && !seen.contains(v) && snapshot.has_term(v))
+        {
+            seen.insert(v.clone());
+            extra.push(v);
+        }
+    }
+    if extra.is_empty() {
+        return None;
+    }
+    let mut q = query.clone();
+    q.terms.extend(extra);
+    Some(q)
+}
+
+/// Candidate base forms for an English inflection, most specific first.
+fn inflection_variants(term: &str) -> Vec<String> {
+    if !term.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Vec::new();
+    }
+    let n = term.len();
+    let mut out = Vec::new();
+    let undouble = |stem: &str| -> Option<String> {
+        let b = stem.as_bytes();
+        let l = b.len();
+        (l >= 3 && b[l - 1] == b[l - 2] && !b"aeiouls".contains(&b[l - 1]))
+            .then(|| stem[..l - 1].to_string())
+    };
+    if n > 4 && term.ends_with("ies") {
+        out.push(format!("{}y", &term[..n - 3]));
+    } else if n > 5 && term.ends_with("ing") {
+        let stem = &term[..n - 3];
+        out.extend(undouble(stem));
+        out.push(stem.to_string());
+        out.push(format!("{stem}e"));
+    } else if n > 4 && term.ends_with("ed") {
+        let stem = &term[..n - 2];
+        out.extend(undouble(stem));
+        out.push(stem.to_string());
+        out.push(term[..n - 1].to_string());
+    } else if n > 3 && term.ends_with('s') && !term.ends_with("ss") && !term.ends_with("us") {
+        out.push(term[..n - 1].to_string());
+        if term.ends_with("es") {
+            out.push(term[..n - 2].to_string());
+        }
+    }
+    out
 }
 
 fn is_subsequence(needle: &str, haystack: &str) -> bool {

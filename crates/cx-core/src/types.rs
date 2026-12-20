@@ -227,6 +227,10 @@ pub struct ExploreCodebaseOutput {
     pub stats: ExploreStats,
     pub blocks: Vec<OutputBlock>,
     pub low_confidence_hint: Option<LowConfidenceHint>,
+    /// Set only when `workspace_root` was a parent folder resolved to the single allowed
+    /// repository inside it; block `file_path`s are relative to this root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_workspace_root: Option<String>,
 }
 
 /// Input parameters for `resolve_symbol` (§9.2).
@@ -330,4 +334,8 @@ pub struct WorkspaceOverviewOutput {
     pub languages: std::collections::BTreeMap<String, usize>,
     pub hub_files: Vec<String>,
     pub directories: Vec<DirectorySummary>,
+    /// Set only when `workspace_root` was a parent folder resolved to the single allowed
+    /// repository inside it; paths are relative to this root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_workspace_root: Option<String>,
 }

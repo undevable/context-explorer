@@ -37,42 +37,63 @@ impl CxError {
 }
 
 /// Validate that `workspace_root` exists, is a directory, and falls within one of `allowlist`
-/// (resolved via `realpath` / `canonicalize`) per §11.1.
+/// (resolved via `realpath` / `canonicalize`) per §11.1, returning the root to index.
+///
+/// When `workspace_root` is not itself allowed but is a parent folder that contains exactly one
+/// allowed root (e.g. an editor workspace folder wrapping a single checkout), that allowed root
+/// is returned instead, so callers need no extra round trip. Nothing outside the allowlist is
+/// ever returned; several allowed roots below the path is an error that names them.
 pub fn validate_workspace_root(
     workspace_root: &str,
     allowlist: &[PathBuf],
 ) -> Result<PathBuf, CxError> {
     let raw = Path::new(workspace_root);
     if !raw.is_absolute() {
-        return Err(CxError::InvalidInput(
-            "workspace_root must be an absolute path".to_string(),
-        ));
+        return Err(CxError::InvalidInput(format!(
+            "workspace_root must be an absolute path, got `{workspace_root}`"
+        )));
     }
-    let canonical = std::fs::canonicalize(raw)
-        .map_err(|e| CxError::InvalidInput(format!("cannot resolve workspace_root: {e}")))?;
+    let canonical = std::fs::canonicalize(raw).map_err(|e| {
+        CxError::InvalidInput(format!(
+            "cannot resolve workspace_root `{workspace_root}`: {e}"
+        ))
+    })?;
     if !canonical.is_dir() {
-        return Err(CxError::InvalidInput(
-            "workspace_root is not a directory".to_string(),
-        ));
+        return Err(CxError::InvalidInput(format!(
+            "workspace_root is not a directory: {}",
+            canonical.display()
+        )));
     }
 
-    if allowlist.is_empty() {
-        return Err(CxError::WorkspaceNotAllowed(
-            canonical.display().to_string(),
-        ));
+    let allowed: Vec<PathBuf> = allowlist
+        .iter()
+        .filter_map(|a| std::fs::canonicalize(a).ok())
+        .collect();
+    if allowed.iter().any(|a| canonical.starts_with(a)) {
+        return Ok(canonical);
     }
 
-    for allowed in allowlist {
-        if let Ok(allowed_canon) = std::fs::canonicalize(allowed) {
-            if canonical == allowed_canon || canonical.starts_with(&allowed_canon) {
-                return Ok(canonical);
-            }
-        }
+    let mut nested: Vec<&PathBuf> = allowed
+        .iter()
+        .filter(|a| a.starts_with(&canonical) && a.is_dir())
+        .collect();
+    nested.sort();
+    nested.dedup();
+    match nested.as_slice() {
+        [only] => Ok((*only).clone()),
+        [] => Err(CxError::WorkspaceNotAllowed(format!(
+            "{} (ask the owner to run `cx add` from the intended repository; no restart needed)",
+            canonical.display()
+        ))),
+        many => Err(CxError::WorkspaceNotAllowed(format!(
+            "{} contains several allowed workspaces; pass one of them as workspace_root: {}",
+            canonical.display(),
+            many.iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
     }
-
-    Err(CxError::WorkspaceNotAllowed(
-        canonical.display().to_string(),
-    ))
 }
 
 /// Resolve a relative file path inside `canonical_root`, verifying via `realpath`
@@ -113,5 +134,72 @@ mod tests {
         assert_eq!(ok, std::fs::canonicalize(&sub).unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp_tree(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cx_sec_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn parent_folder_with_single_allowed_repo_resolves_to_that_repo() {
+        let dir = temp_tree("parent");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+
+        let got =
+            validate_workspace_root(dir.to_str().unwrap(), std::slice::from_ref(&repo)).unwrap();
+        assert_eq!(got, repo);
+
+        // Subdirectories of an allowed root keep their own scope.
+        let sub = repo.join("src");
+        assert_eq!(
+            validate_workspace_root(sub.to_str().unwrap(), std::slice::from_ref(&repo)).unwrap(),
+            sub
+        );
+
+        // A sibling that is not allowed stays rejected with an actionable hint.
+        let other = dir.join("other");
+        let err = validate_workspace_root(other.to_str().unwrap(), std::slice::from_ref(&repo))
+            .unwrap_err();
+        assert!(matches!(err, CxError::WorkspaceNotAllowed(_)));
+        assert!(err.to_string().contains("cx add"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parent_folder_with_several_allowed_repos_lists_them() {
+        let dir = temp_tree("multi");
+        let a = dir.join("a");
+        let b = dir.join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+
+        let err =
+            validate_workspace_root(dir.to_str().unwrap(), &[a.clone(), b.clone()]).unwrap_err();
+        assert!(matches!(err, CxError::WorkspaceNotAllowed(_)));
+        let msg = err.to_string();
+        assert!(
+            msg.contains(a.to_str().unwrap()) && msg.contains(b.to_str().unwrap()),
+            "{msg}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_paths_report_the_offending_value() {
+        let err = validate_workspace_root("relative/path", &[]).unwrap_err();
+        assert!(matches!(err, CxError::InvalidInput(_)));
+        assert!(err.to_string().contains("relative/path"));
+
+        let missing = std::env::temp_dir().join("cx_sec_definitely_missing_dir");
+        let err = validate_workspace_root(missing.to_str().unwrap(), &[]).unwrap_err();
+        assert!(matches!(err, CxError::InvalidInput(_)));
+        assert!(err.to_string().contains("cx_sec_definitely_missing_dir"));
     }
 }

@@ -619,6 +619,7 @@ fn build_widened_query(
         raw_intent: orig.raw_intent.clone(),
         terms,
         exact_symbols: orig.exact_symbols.clone(),
+        intent_symbols: orig.intent_symbols.clone(),
         scope_hints: orig.scope_hints.clone(),
     })
 }
