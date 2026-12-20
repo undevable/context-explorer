@@ -26,7 +26,6 @@ limits:
 
 index:
   persist: true               # private per-worktree metadata and BM25S cache
-  extra_ignore_file: .cxignore
   max_file_bytes: 1048576
 
 lsp:

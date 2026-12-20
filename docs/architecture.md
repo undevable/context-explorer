@@ -253,7 +253,7 @@ check HEAD on access, since their Git metadata lies outside the watched director
 
 ### 7.5. Indexing Exclusions
 The indexer uses path and content filters to skip the following files:
-- Paths matched by `.gitignore` and an optional `.cxignore`.
+- Paths matched by `.gitignore`, including nested rules and negations. The full scan and watcher use the same `ignore::WalkBuilder` settings. Each watcher batch gets a fresh incremental matcher. Changes to an ignore file trigger a full walk for that worktree, including files that did not change. Existing `.cxignore` files remain supported through `index.extra_ignore_file`.
 - Common secret-bearing paths by default: `.env*`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `*.keystore`, `**/secrets/**`, `**/credentials*`.
 - Generated or vendored code: `node_modules/`, `vendor/`, `dist/`, `build/`, `target/`, lockfiles, minified files, source maps.
 - Binary files and files above a size limit.
@@ -676,7 +676,6 @@ limits:
   client_max_output_tokens: 20000   # keep below the client's MCP output limit
   max_concurrent_model_requests: 1
 index:
-  extra_ignore_file: .cxignore
   max_file_bytes: 1048576
 lsp:
   enabled: true                # optional LSP enrichment (references/implementations)
@@ -770,7 +769,7 @@ The design rests on assumptions A1–A4 (§4.3). Each has a measurement that con
 | Engine daemon crashes | All sessions lose context service at once | Bridge restarts the daemon and retries once; read-only requests are safe to retry; requests answered from a warming index until rebuilt |
 | Stale daemon after an upgrade | Old engine serves new bridges | Protocol version handshake; graceful restart on mismatch |
 | Two bridges start simultaneously | Two daemons competing for the socket | Start lock with re-check after acquiring it |
-| Index includes sensitive files | Secrets exposed to agents | Default exclusions; `.gitignore` / `.cxignore`; allowlisted roots |
+| Index includes sensitive files | Secrets exposed to agents | Default exclusions; `.gitignore`; allowlisted roots |
 | Large monorepos exceed in-memory index capacity | Memory pressure; slow rebuilds | Content-addressed sharing; persisted base index; native indexer if needed (open question) |
 
 ---

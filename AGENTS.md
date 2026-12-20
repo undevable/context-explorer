@@ -10,7 +10,7 @@ Guide for coding agents and contributors working in this repository.
 - **Engine daemon binary:** `cxd` (one per user per machine, started on demand by `cx mcp`).
 - **Config & runtime paths:**
   - Config file: `~/.config/cx/config.yaml` (override via `--config` or `CX_CONFIG`).
-  - Extra ignore file: `.cxignore`.
+  - Use the checkout's `.gitignore` rules for both full walks and live updates. No separate ignore file is required.
   - Unix socket (when `daemon.socket: auto`): `$XDG_RUNTIME_DIR/cx-$UID/cxd.sock` (or `$TMPDIR/cx-$UID/cxd.sock`) with start lock `cxd.lock` adjacent to it.
 - **Bridge <-> Daemon control RPCs:** `cx/hello`, `cx/status`, `cx/reload`, `cx/shutdown`.
 - **Config hot reload:** `cxd` polls its config file (1s) and serves `cx/reload`; `EngineService::apply_config` swaps config/model/LSP settings atomically and clears the result cache. Only `daemon.socket`, `index.*`, `limits.max_concurrent_model_requests` need a restart. CLI edits go through `cx_core::config_edit::ConfigDocument` (validated, only user-set keys persisted, atomic `0600` write).

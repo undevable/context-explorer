@@ -63,6 +63,12 @@ cx list
 Use the absolute path printed by `pwd -P` as `workspace_root`. Only connect
 clients you trust with [all roots allowed by this daemon](#security-and-privacy).
 
+`cx` reads the checkout's **`.gitignore`** automatically, including rules in
+subdirectories and `!` exceptions. Saving or removing a `.gitignore` refreshes
+the worktree index without restarting `cxd`. You do not need a separate ignore
+file. Existing `.cxignore` files and `index.extra_ignore_file` settings remain
+supported for compatibility.
+
 ### 3. Choose how to score results
 
 You can try `cx` without a running model. The default backend expects a local
@@ -255,7 +261,7 @@ Removing a root also does not erase existing snapshots, traces or client history
 
 | Location | What to consider |
 |---|---|
-| Indexed files | Built-in exclusions cover common paths such as `.env*`, `*.pem` and `secrets/`. Use `.cxignore` for additional project-specific paths. These are path filters, not secret detection or redaction. Keep credentials out of source files. |
+| Indexed files | Built-in exclusions cover common paths such as `.env*`, `*.pem` and `secrets/`. Use `.gitignore` for additional project-specific paths. These are path filters, not secret detection or redaction. Keep credentials out of source files. |
 | MCP client | The client receives code blocks and may forward them to its own model provider. Local scoring does not control the client's data policy. |
 | Scoring endpoint | A remote endpoint receives the task and candidate excerpts, including candidates not returned to the client. Check the actual endpoint and the environment of the process starting `cxd`, not just the backend name. |
 | Local storage | [Index snapshots](#restarts-and-privacy) contain source-derived metadata. `observability.trace_dir`, if enabled, records exact model inputs. Leave tracing off unless needed and keep traces outside indexed or synced directories. |

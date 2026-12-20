@@ -9,8 +9,7 @@ use cx_core::hash::file_hash;
 use cx_core::security::resolve_confined_path;
 use cx_core::types::IndexState;
 use dashmap::DashMap;
-use ignore::gitignore::GitignoreBuilder;
-use ignore::WalkBuilder;
+use ignore::{IncrementalIgnore, WalkBuilder};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -98,6 +97,27 @@ impl WorkspaceIndexer {
         })
     }
 
+    fn workspace_walk(&self, canonical_root: &Path) -> WalkBuilder {
+        let mut builder = WalkBuilder::new(canonical_root);
+        builder
+            .hidden(false)
+            .git_ignore(true)
+            .git_global(true)
+            .git_exclude(true);
+        // Honor .gitignore in exported source trees without inheriting unrelated
+        // parent rules. Inside Git, let the walker honor repository boundaries.
+        if !canonical_root.ancestors().any(|p| p.join(".git").exists()) {
+            builder.parents(false).require_git(false);
+        }
+        if !matches!(
+            self.extra_ignore_file.as_str(),
+            "" | ".gitignore" | ".ignore"
+        ) {
+            builder.add_custom_ignore_filename(&self.extra_ignore_file);
+        }
+        builder
+    }
+
     /// Full workspace walk and base index build (§7.4, §7.5).
     pub fn index_workspace_full(&self, canonical_root: &Path) {
         let wt = self.store.get_or_create_worktree(canonical_root);
@@ -108,16 +128,6 @@ impl WorkspaceIndexer {
             }
         }
 
-        let mut builder = WalkBuilder::new(canonical_root);
-        builder
-            .hidden(false)
-            .git_ignore(true)
-            .git_global(true)
-            .git_exclude(true);
-        if !self.extra_ignore_file.is_empty() {
-            builder.add_custom_ignore_filename(&self.extra_ignore_file);
-        }
-
         let disk = self
             .cache_dir
             .as_deref()
@@ -125,7 +135,7 @@ impl WorkspaceIndexer {
         let mut image = disk.as_ref().and_then(DiskCache::load);
         let mut all_hit = true;
         let mut parsed_files: Vec<(String, String, Arc<ParsedFile>)> = Vec::new();
-        for entry in builder.build().flatten() {
+        for entry in self.workspace_walk(canonical_root).build().flatten() {
             let path = entry.path();
             if !path.is_file() {
                 continue;
@@ -220,13 +230,36 @@ impl WorkspaceIndexer {
 
     /// Re-index a single changed or deleted file into the worktree delta (§8.4).
     pub fn apply_file_change(&self, canonical_root: &Path, abs_path: &Path) {
+        self.apply_changes(canonical_root, &[abs_path]);
+    }
+
+    fn apply_changes(&self, root: &Path, paths: &[impl AsRef<Path>]) {
+        if paths.iter().any(|path| {
+            let p = path.as_ref();
+            p.starts_with(root)
+                && (p.ends_with(".gitignore")
+                    || p.ends_with(".ignore")
+                    || p.ends_with(".git/info/exclude")
+                    || (!self.extra_ignore_file.is_empty() && p.ends_with(&self.extra_ignore_file)))
+        }) {
+            self.index_workspace_full(root);
+            return;
+        }
+
+        // Directory rules are cached by the matcher. Share them within a batch
+        // only, so the next batch observes changes without a daemon restart.
+        let mut matchers = self.workspace_walk(root).build_matchers();
+        for path in paths {
+            self.apply_delta(root, path.as_ref(), &mut matchers[0]);
+        }
+    }
+
+    fn apply_delta(&self, canonical_root: &Path, abs_path: &Path, rules: &mut IncrementalIgnore) {
         let Ok(rel) = abs_path.strip_prefix(canonical_root) else {
             return;
         };
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if self.exclusions.is_excluded_path(rel)
-            || self.is_gitignored(canonical_root, abs_path, false)
-        {
+        if self.exclusions.is_excluded_path(rel) || rules.matched(rel, false).is_ignore() {
             let wt = self.store.get_or_create_worktree(canonical_root);
             wt.write().remove_file_delta(&rel_str);
             return;
@@ -259,29 +292,6 @@ impl WorkspaceIndexer {
             // File became binary, oversized, non-UTF8, or an escaping symlink: remove stale blocks.
             let mut g = wt.write();
             g.remove_file_delta(&rel_str);
-        }
-    }
-
-    fn is_gitignored(&self, canonical_root: &Path, abs_path: &Path, is_dir: bool) -> bool {
-        let mut builder = GitignoreBuilder::new(canonical_root);
-        let root_gi = canonical_root.join(".gitignore");
-        if root_gi.exists() {
-            let _ = builder.add(root_gi);
-        }
-        let exclude_gi = canonical_root.join(".git/info/exclude");
-        if exclude_gi.exists() {
-            let _ = builder.add(exclude_gi);
-        }
-        if !self.extra_ignore_file.is_empty() {
-            let extra = canonical_root.join(&self.extra_ignore_file);
-            if extra.exists() {
-                let _ = builder.add(extra);
-            }
-        }
-        if let Ok(gi) = builder.build() {
-            gi.matched_path_or_any_parents(abs_path, is_dir).is_ignore()
-        } else {
-            false
         }
     }
 
@@ -357,15 +367,6 @@ impl WorkspaceIndexer {
                     if !idx.store.contains_worktree(&r) {
                         return;
                     }
-                    if batch.iter().any(|p| {
-                        p.ends_with(".gitignore")
-                            || p.ends_with(".ignore")
-                            || (!idx.extra_ignore_file.is_empty()
-                                && p.ends_with(&idx.extra_ignore_file))
-                    }) {
-                        idx.index_workspace_full(&r);
-                        return;
-                    }
                     if head_changed {
                         let new_head = git_head_short(&r).unwrap_or_else(|| "local".into());
                         let wt = idx.store.get_or_create_worktree(&r);
@@ -375,9 +376,7 @@ impl WorkspaceIndexer {
                             return;
                         }
                     }
-                    for path in batch {
-                        idx.apply_file_change(&r, &path);
-                    }
+                    idx.apply_changes(&r, &batch);
                 })
                 .await;
             }
@@ -394,6 +393,101 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn nested_gitignore_matches_full_walk_on_live_edits() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("src/output")).unwrap();
+        fs::write(root.join(".gitignore"), "*.rs\n").unwrap();
+        let rules = root.join("src/.gitignore");
+        fs::write(&rules, "!keep.rs\noutput/\n").unwrap();
+        let idx = WorkspaceIndexer::new(
+            Arc::new(IndexStore::new()),
+            &IndexConfig {
+                persist: false,
+                ..Default::default()
+            },
+        );
+        let files = ["src/keep.rs", "src/skip.rs", "src/output/file.py"];
+        for path in files {
+            fs::write(root.join(path), "fn original() {}\n").unwrap();
+        }
+        idx.index_workspace_full(&root);
+        let check = || {
+            let view = idx.store.snapshot(&root).unwrap();
+            for path in files {
+                assert_eq!(
+                    view.file_to_symbols.contains_key(path),
+                    path == "src/keep.rs",
+                    "{path}"
+                );
+            }
+        };
+        check();
+        for path in files {
+            fs::write(root.join(path), "fn changed() {}\n").unwrap();
+            idx.apply_file_change(&root, &root.join(path));
+        }
+        check();
+        assert!(idx
+            .store
+            .snapshot(&root)
+            .unwrap()
+            .block("src/keep.rs::changed")
+            .is_some());
+        fs::write(&rules, "!skip.rs\noutput/\n").unwrap();
+        idx.apply_file_change(&root, &rules);
+        let view = idx.store.snapshot(&root).unwrap();
+        assert!(view.block("src/keep.rs::changed").is_none());
+        assert!(view.block("src/skip.rs::changed").is_some());
+        fs::remove_file(&rules).unwrap();
+        idx.apply_file_change(&root, &rules);
+        let view = idx.store.snapshot(&root).unwrap();
+        assert!(view.block("src/skip.rs::changed").is_none());
+        assert!(view.file_to_symbols.contains_key("src/output/file.py"));
+    }
+
+    #[test]
+    fn gitignore_and_existing_extra_rules_both_apply_without_git_metadata() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        fs::write(root.join(".gitignore"), "git_skip.rs\n").unwrap();
+        fs::write(root.join(".cxignore"), "legacy_skip.rs\n").unwrap();
+        let idx = WorkspaceIndexer::new(
+            Arc::new(IndexStore::new()),
+            &IndexConfig {
+                persist: false,
+                ..Default::default()
+            },
+        );
+        for path in ["git_skip.rs", "legacy_skip.rs", "visible.rs"] {
+            fs::write(root.join(path), "fn sample() {}\n").unwrap();
+        }
+        idx.index_workspace_full(&root);
+        for path in ["git_skip.rs", "legacy_skip.rs"] {
+            assert!(!idx
+                .store
+                .snapshot(&root)
+                .unwrap()
+                .file_to_symbols
+                .contains_key(path));
+            idx.apply_file_change(&root, &root.join(path));
+            assert!(!idx
+                .store
+                .snapshot(&root)
+                .unwrap()
+                .file_to_symbols
+                .contains_key(path));
+        }
+        assert!(idx
+            .store
+            .snapshot(&root)
+            .unwrap()
+            .block("visible.rs::sample")
+            .is_some());
+    }
 
     #[test]
     fn persisted_base_validates_live_files_and_recovers_from_corruption() {
@@ -435,7 +529,7 @@ mod tests {
             idx.apply_file_change(&root, &root.join("a.rs"));
         }
         assert_eq!(scores(&cold), scores(&warm));
-        fs::write(root.join(".cxignore"), "b.rs\n").unwrap();
+        fs::write(root.join(".gitignore"), "b.rs\n").unwrap();
         let changed = build();
         assert_eq!(changed.restored_indexes(), 0);
         let view = snapshot(&changed);

@@ -172,7 +172,13 @@ async fn main() -> anyhow::Result<()> {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let yaml = serde_yaml::to_string(&Config::default())?;
+            // The standard Git rules need no configuration. Keep the legacy
+            // extra file optional rather than advertising it in new configs.
+            let mut template = serde_yaml::to_value(Config::default())?;
+            if let Some(index) = template["index"].as_mapping_mut() {
+                index.remove("extra_ignore_file");
+            }
+            let yaml = serde_yaml::to_string(&template)?;
             std::fs::write(&target, yaml)?;
             println!("Wrote default config to {}", target.display());
         }

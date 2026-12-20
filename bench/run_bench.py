@@ -243,7 +243,6 @@ limits:
   client_max_output_tokens: 20000
   max_concurrent_model_requests: 2
 index:
-  extra_ignore_file: .cxignore
   max_file_bytes: 1048576
 lsp:
   enabled: false
