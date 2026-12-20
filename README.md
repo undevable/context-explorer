@@ -28,7 +28,7 @@ Each client starts a small `cx mcp` bridge over stdio. The first bridge starts
 `cxd` on demand; subsequent bridges connect over the same per-user Unix socket.
 Register the bridge once per client, **not once per worktree**.
 
-[Quick start](#quick-start) | [MCP clients](#connect-an-mcp-client) | [Worktrees](#working-with-multiple-worktrees) | [How it works](#how-it-works) | [Benchmarks](#benchmarks)
+[Quick start](#quick-start) | [MCP clients](#connect-an-mcp-client) | [Worktrees](#working-with-multiple-worktrees) | [Security](#security-and-privacy) | [How it works](#how-it-works) | [Benchmarks](#benchmarks)
 
 ## Quick start
 
@@ -51,17 +51,17 @@ line to your shell profile if the directory is not already on `PATH`.
 
 ### 2. Allow the checkout
 
-Run these commands from the repository or worktree root:
+Run these commands from the repository or worktree root. Check the path **before**
+granting access: `cx add` allows the current directory and its descendants.
 
 ```bash
+pwd -P
 cx add
 cx list
-pwd -P
 ```
 
-Use the absolute path printed by `pwd -P` as `workspace_root`. The allowlist is
-shared by clients using the same daemon. Adding a server to an MCP client does
-not grant it access to a new directory.
+Use the absolute path printed by `pwd -P` as `workspace_root`. Only connect
+clients you trust with [all roots allowed by this daemon](#security-and-privacy).
 
 ### 3. Choose how to score results
 
@@ -166,7 +166,8 @@ listed by the client does not by itself mean the bridge has started.
 |---|---|
 | Client cannot launch `cx` | Use the absolute path to `cx` and keep `cxd` next to it. `mcp` is a separate argument. |
 | Server listed but disabled | Check the client's server permissions and project trust. Only trust folders you recognize. |
-| `WORKSPACE_NOT_ALLOWED` | Check `cx list`. If you own the checkout, run `cx add` from its root and retry. |
+| `WORKSPACE_NOT_ALLOWED` | Check `cx list` and the requested checkout. Ask the owner before allowing another root. |
+| `PATH_OUTSIDE_ROOT` | Check the checkout and use the symbol ID returned for that root. Do not broaden the allowlist to silence the error. |
 | `stats.degraded: true` | Use the returned blocks and inspect `stats.degraded_reason` and `suggestion`. Check the model backend and deadline. |
 | `stats.exact_lookup: true`, `stats.scored: 0` | Expected for a direct lookup. No model scoring was needed. |
 
@@ -221,6 +222,62 @@ returns a directory and language summary when you need a map of a checkout.
 If an editor passes a parent that is not itself allowed and contains exactly one
 allowed root, `cx` returns that root in `resolved_workspace_root`. If several
 match, choose one of the paths in the error. Tool errors include `error.suggestion`.
+
+## Security and privacy
+
+**Worktrees separate code, not permissions.** Every client connected to the same
+`cxd` can request any checkout on its allowlist. The daemon uses a per-user Unix
+socket and checks the connecting user's ID. It does not authenticate individual
+agents. Use separate OS accounts or isolated environments for clients that must
+not share access. The allowlist does not restrict an agent's own shell or file tools.
+
+### Workspace paths and traversal
+
+The intended boundary for a code read is the **resolved workspace root** for
+that request. `workspace_root` must be absolute. The path policy uses canonical
+paths, not a string prefix: a relative file path that resolves outside the selected
+root through `..` or a symbolic link is out of scope, even if the destination
+is another allowed checkout. `scope_hints` affect ranking, not permissions.
+
+Allow individual checkouts rather than your home directory or a common parent.
+When retiring a worktree, remove its entry and check the remaining roots:
+
+```bash
+cx list
+cx remove /code/app-fix
+cx list
+```
+
+Removing a child entry does not revoke access granted by an allowed parent.
+Removing a root also does not erase existing snapshots, traces or client history.
+
+### What can contain source code?
+
+| Location | What to consider |
+|---|---|
+| Indexed files | Built-in exclusions cover common paths such as `.env*`, `*.pem` and `secrets/`. Use `.cxignore` for additional project-specific paths. These are path filters, not secret detection or redaction. Keep credentials out of source files. |
+| MCP client | The client receives code blocks and may forward them to its own model provider. Local scoring does not control the client's data policy. |
+| Scoring endpoint | A remote endpoint receives the task and candidate excerpts, including candidates not returned to the client. Check the actual endpoint and the environment of the process starting `cxd`, not just the backend name. |
+| Local storage | [Index snapshots](#restarts-and-privacy) contain source-derived metadata. `observability.trace_dir`, if enabled, records exact model inputs. Leave tracing off unless needed and keep traces outside indexed or synced directories. |
+
+To check the selected configuration file and its defaults without changing them:
+
+```bash
+cx config path
+cx list
+cx config get model.backend
+cx config get model.url
+cx config get index.persist
+cx config get observability.trace_dir
+cx config get lsp.enabled
+```
+
+Keep these outputs private. `cx config get` and `cx config show` read the file
+and defaults, **not the running daemon**. Check `cx status` for the daemon's
+`config_path` and account for `CX_MODEL_BACKEND`, `CX_MODEL_URL` and
+`CX_MODEL_NAME` in its launch environment. Changes to `index.*` require a restart.
+Only enable language servers you trust to run against the checkout.
+See the [architecture security section](docs/architecture.md#111-security).
 
 ## How it works
 
@@ -280,7 +337,7 @@ Most config changes apply to a running `cxd` without a restart. The CLI notifies
 |---|---|
 | `cx add [PATH...]` / `cx rm [PATH...]` | Allow / remove workspace roots (default: current directory). Allowing a parent folder such as `~/code` covers every repository under it |
 | `cx list` | List allowed workspaces |
-| `cx config show` / `cx config get <key>` | Print the effective config or one value (secrets masked) |
+| `cx config show` / `cx config get <key>` | Print file values with defaults, before environment overrides (API key masked) |
 | `cx config set <key> <value>` | Validate and set a value, e.g. `cx config set limits.deadline_ms 5000` |
 | `cx config unset <key>` | Restore the default for a key |
 | `cx config path` / `cx reload` | Print the config path / force the daemon to re-read it |

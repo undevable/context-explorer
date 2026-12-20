@@ -50,8 +50,8 @@ It returns exact code blocks read from disk, each marked as **full** (core logic
 | **Correctness of content** | Zero generated code, paths or line numbers | Model outputs only option probabilities; all content read from disk by ID |
 | **Consistency under concurrent edits** | Stale references detected, never silently wrong | Stable symbol IDs; block-level content hashes; resolver for re-location |
 | **Availability** | A response for every valid request | Degraded mode serving retrieval-only results; bridge restarts the engine daemon if it is not running |
-| **Privacy and isolation** | No data leaves the machine; no access outside allowed roots | Local model daemon; workspace allowlist; realpath checks; secret exclusions |
-| **Resource footprint** | Coexists with IDEs and agents on a 48 GB Mac | One engine daemon holding a single index per machine; one shared model daemon; idle unload; content-addressed block sharing across worktrees |
+| **Privacy and isolation** | Limit workspace reads to allowed roots; keep scoring local when required | Workspace allowlist, canonical path checks, file exclusions and a configurable model endpoint |
+| **Resource footprint** | Coexists with IDEs and agents on a 48 GB Mac | One daemon per user by default; per-worktree indexes; shared parsed blocks and model queue; idle worktree eviction |
 | **Warm restarts** | Closing and reopening an agent session does not lose the index | Index lives in a long-running daemon, not in the per-session MCP process |
 | **Extensibility** | New languages, retrieval signals and model backends without redesign | Parser plug-ins; retriever plug-ins behind a fusion step; model access behind a port |
 
@@ -252,9 +252,9 @@ so rebuilding at the same HEAD cannot revive old results. Linked worktrees also
 check HEAD on access, since their Git metadata lies outside the watched directory.
 
 ### 7.5. Indexing Exclusions
-Excluded files are invisible to every tool:
+The indexer uses path and content filters to skip the following files:
 - Paths matched by `.gitignore` and an optional `.cxignore`.
-- Secrets by default: `.env*`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `*.keystore`, `**/secrets/**`, `**/credentials*`.
+- Common secret-bearing paths by default: `.env*`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `*.keystore`, `**/secrets/**`, `**/credentials*`.
 - Generated or vendored code: `node_modules/`, `vendor/`, `dist/`, `build/`, `target/`, lockfiles, minified files, source maps.
 - Binary files and files above a size limit.
 
@@ -688,11 +688,12 @@ lsp:
 ## 11. Cross-Cutting Concerns
 
 ### 11.1. Security
-- `workspace_root` must be in the configured allowlist; every file access resolves `realpath` and is rejected if it leaves the root.
-- A `workspace_root` that is not allowed itself but is a parent folder of exactly one allowed root (an editor or agent workspace folder that wraps a single checkout) resolves to that allowed root, and the response carries `resolved_workspace_root` so paths stay unambiguous. A subdirectory of an allowed root keeps its own scope. Nothing outside the allowlist is ever indexed or read; a parent of several allowed roots is rejected with the list of candidates.
-- Secrets and generated code are excluded at indexing time (§7.5), so they can never appear in a response.
-- Both tools are read-only. The model daemon listens on localhost only.
-- The engine socket lives in a per-user directory with mode `0700`, the socket itself `0600`. On each connection the daemon checks the peer's user ID (`getpeereid`) and rejects other users.
+- The workspace policy checks the canonical `workspace_root` against the allowlist. Workspace file paths must resolve inside the selected root, including when a path contains parent components or symlinks.
+- A parent folder that is not itself allowed but contains exactly one allowed root resolves to that root. The response carries `resolved_workspace_root`. Multiple matches require the caller to choose a root. A subdirectory of an allowed root keeps its own scope.
+- Worktree indexes are separate, but sessions on the same daemon share the allowlist. There are no per-agent grants.
+- The exclusions in section 7.5 filter files. They do not redact sensitive values embedded in otherwise eligible code.
+- The three MCP tools are read-only with respect to workspace code. Index snapshots and optional model traces are local data. Remote scoring sends task and candidate excerpts to the configured endpoint. Clients control how they handle returned code. See [Security and privacy](../README.md#security-and-privacy).
+- The engine socket lives in a per-user directory with mode `0700`, the socket itself `0600`. The daemon checks the peer's user ID using `UnixStream::peer_cred()` and rejects other users.
 - The engine does not listen on any TCP port.
 
 ### 11.2. Concurrency and Consistency
