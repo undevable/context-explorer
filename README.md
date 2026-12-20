@@ -38,9 +38,10 @@ Everything is local and read-only: `cx` never edits files, never returns secrets
 agent ──MCP stdio──> cx mcp ──unix socket──> cxd ──HTTP──> decision model (Ollama / Workers AI / SGLang / vLLM)
 ```
 
-1. **Index** (once per repo, then incrementally on file change): Tree-sitter splits code into blocks; `cxd` builds a BM25S lexical index, a code graph (imports, calls, interface → implementations) and Git co-change history. Secrets, vendored and generated files are skipped.
+1. **Index** (once per worktree, then incrementally on file change): Tree-sitter splits code into blocks; `cxd` builds a BM25S lexical index, a code graph (imports, calls, interface → implementations) and Git co-change history. Secrets, vendored and generated files are skipped.
 2. **Retrieve:** the task `intent` is normalised, then candidates from lexical search, the graph and co-change are fused with weighted RRF. Symbols named exactly in the intent are pinned.
 3. **Score (decision model):**
+   - **Adaptive routing:** a direct, unique definition lookup such as `Find validate_workspace_root` can skip the model (`stats.exact_lookup: true`). Small candidate sets that fit the fine pass skip coarse scoring. Ambiguous or behavioral questions still use the model.
    - **Coarse pass:** one yes/no question per candidate, shown only its path, signature and first doc lines.
    - **Fine pass:** the top survivors (at most 12) are shown with keyword-centred bodies, and the model picks `drop`, `skeleton` or `full` for each.
    - Each call asks at most 64 questions, which keeps the model input and latency bounded.
@@ -48,6 +49,21 @@ agent ──MCP stdio──> cx mcp ──unix socket──> cxd ──HTTP─�
 5. **Always answer:** if the model is slow, loading or unreachable, `cx` returns the retrieval-only ranking before the deadline with `degraded: true`.
 
 `cx mcp` is a stateless bridge started by your agent; `cxd` is one daemon per user that keeps indexes in memory and is shared by all agents and worktrees. See [docs/architecture.md](docs/architecture.md) for the full design and [AGENTS.md](AGENTS.md) for the contributor/agent reference.
+
+### Multiple worktrees and restarts
+
+Pass the absolute path of the checkout you are working in as `workspace_root` on
+each call, including `resolve_symbol`. One `cxd` can serve several checkouts with
+the same relative paths and symbol names. Their graphs, edits and results stay separate.
+
+On restart, `cxd` validates files against a private snapshot in `cx-index-cache`
+under the OS cache directory (`~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or
+`~/.cache` on Linux). The snapshot includes filenames, signatures, documentation,
+terms and search scores, not a separate copy of block bodies. Treat it as sensitive.
+`cx status` reports how many complete indexes this daemon restored in `restored_indexes`.
+To stop reading and writing snapshots, set `cx config set index.persist false` and
+run `cx shutdown`. Existing cache files are not removed. To always use normal
+scoring, run `cx config set limits.adaptive_reranking false` (applies live).
 
 ## Install
 

@@ -233,11 +233,23 @@ All structures below live in the memory of `cxd`, so there is exactly one copy p
 
 | Structure | Scope | Notes |
 |---|---|---|
-| **Block store** | Shared, content-addressed by Git blob hash (or `file_hash` for untracked files) | Identical files in different worktrees share parsed blocks |
-| **Lexical index** | Base index per commit tree (shared) + delta per worktree | Eager **BM25S** CSC sparse matrix (Lù 2024); delta holds recently changed files with corpus-aware IDF; tombstones mask deleted or renamed blocks |
+| **Block store** | Shared by file hash and relative path | Identical files at the same relative path can share immutable parsed blocks |
+| **Lexical index** | Base and delta per canonical worktree root | Eager **BM25S** CSC sparse matrix (Lù 2024); delta holds recently changed files with corpus-aware IDF; tombstones mask deleted or renamed blocks |
 | **Code graph** | Per worktree, derived from blocks | Import edges, call sites, `interface → implementations`, DI bindings, module centrality |
 | **History signals** | Per repository | Co-change between files from Git history, excluding bulk commits (formatting, renames, dependency updates); recent-edit set from the watcher |
 | **Path map** | Per worktree | `relative_path → blob hash` |
+
+With `index.persist` enabled, each canonical root has one versioned, checksummed
+snapshot of parsed metadata and compiled postings in a private OS cache directory.
+Snapshots are written by atomic rename and capped at 128 MiB each. On a full walk,
+current exclusions and content hashes determine which metadata can be reused.
+Block bodies come from current files. Only an exact file set and hash match permits
+reuse of the compiled base. Changes rebuild corpus statistics; graphs and Git history
+are always reconstructed. A corrupt or inaccessible cache is a cache miss.
+
+The in-memory result key includes the canonical root and an internal generation,
+so rebuilding at the same HEAD cannot revive old results. Linked worktrees also
+check HEAD on access, since their Git metadata lies outside the watched directory.
 
 ### 7.5. Indexing Exclusions
 Excluded files are invisible to every tool:
@@ -300,7 +312,7 @@ Retrieval signals are plug-ins behind a common interface. They run in two groups
 Before searching, intent words are matched to identifiers in their base form: an inflected word ("dispatches", "dependencies", "parsing") also queries its base form when that form exists in the index vocabulary. Task verbs (`explain`, `add`, `refactor`, ...) are not search terms unless the agent passes them in `keywords_or_symbols`. A body-only lexical ranking is fused as its own seed signal, so long implementations whose names do not repeat the query words can still rise.
 
 Rankings are merged with **weighted Reciprocal Rank Fusion**, and scope hints apply a soft boost. Prose sections (Markdown and other doc chunks) are demoted, more strongly for non-`explain` tasks, and at most 12 of them enter the candidate set so translated or duplicated docs cannot crowd out code. Two rules override the fused ranking:
-- **Pinning:** blocks whose *name* exactly matches a symbol the agent supplied are always scored in the fine pass and never returned below `skeleton`. Identifier-shaped words written in the intent itself (`jsonable_encoder`, `getCookie`, `OAuth2PasswordBearer`) also pin, but only on a case-sensitive match against a code block. Pinning never applies to body text, and the number of pinned blocks is capped.
+- **Pinning:** blocks whose *name* exactly matches a symbol the agent supplied bypass coarse filtering and are never returned below `skeleton`. Identifier-shaped words written in the intent itself (`jsonable_encoder`, `getCookie`, `OAuth2PasswordBearer`) also pin, but only on a case-sensitive match against a code block. Pinning never applies to body text, and the number of pinned blocks is capped.
 - **Body-match bypass:** blocks with a strong lexical match *in the body* skip the coarse pass, so functions with generic names (`handle`, `process`) are judged on their content. The number of bypassed blocks is capped. Bypass only decides which pass scores a block; it does not move the block up the candidate order, which is also the degraded ranking.
 
 For caller and reference queries, a pinned symbol also contributes up to 32 reverse call candidates per name (`related`). These are name-based hints, not verified type resolutions. Both model passes see explicit identifiers, preferred paths and scoped method names. When too few blocks survive the coarse pass, retrieval fills the fine pass up to six candidates, subject to the model limit. After packing, pinned full definitions appear first without displacing other blocks from the budget.
@@ -308,6 +320,11 @@ For caller and reference queries, a pinned symbol also contributes up to 32 reve
 A further retrieval signal (for example, a small code-embedding retriever) can be added later behind the same interface without changing other components.
 
 #### Relevance Scoring
+By default, `limits.adaptive_reranking` answers a literal `Find`, `Show` or
+`Locate` request for one uniquely pinned definition without entering the model queue.
+This is not a degraded result: `stats.exact_lookup` is true and `stats.scored` is zero.
+Other queries skip coarse filtering only when all candidates fit the fine-pass count limit.
+
 The Relevance Engine uses a **coarse-to-fine** strategy to keep model input small:
 - **Coarse pass:** the state contains the query and the *signatures* of all candidates; one `noul` question per block asks whether it is likely needed.
 - **Fine pass:** the state contains the query and the *bodies* of the coarse survivors, pinned and bypassed blocks; one `score` question per block places it on the ordered scale `drop < skeleton < full`. If the runtime lacks `score`, two `noul` questions per block (relevant? needs full body?) are used instead.

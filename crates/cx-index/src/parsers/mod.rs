@@ -10,7 +10,7 @@ use std::path::Path;
 use tree_sitter::Node;
 
 /// Result of parsing a single source or non-code file.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ParsedFile {
     pub blocks: Vec<Block>,
     pub imports: Vec<String>,

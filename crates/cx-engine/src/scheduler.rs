@@ -307,7 +307,12 @@ impl EngineService {
             .and_then(|n| n.to_str())
             .unwrap_or("workspace")
             .to_string();
-        let cache_key = compute_cache_key(&canonical_root, &snapshot.index_version, &input);
+        let cache_key = compute_cache_key(
+            &canonical_root,
+            snapshot.generation,
+            &snapshot.index_version,
+            &input,
+        );
         if let Some(entry) = self.result_cache.get(&cache_key) {
             if entry.inserted_at.elapsed() <= CACHE_TTL {
                 let mut cached = entry.output.clone();
@@ -352,9 +357,18 @@ impl EngineService {
             }
         }
 
-        // 2. Decide between full scoring and degraded path (§8.2, §11.2).
+        // A direct lookup must not wait behind unrelated model requests.
+        let direct =
+            if config.limits.adaptive_reranking && snapshot.index_state == IndexState::Ready {
+                RelevanceEngine::exact_lookup(&normalized, input.task_type, &candidates)
+            } else {
+                None
+            };
+        let exact_lookup = direct.is_some();
         let mut degraded_reason: Option<DegradedReason> = None;
-        let outcome = if snapshot.index_state == IndexState::Warming {
+        let outcome = if let Some(outcome) = direct {
+            outcome
+        } else if snapshot.index_state == IndexState::Warming {
             degraded_reason = Some(DegradedReason::IndexWarming);
             RelevanceEngine::degraded_from_candidates(&candidates)
         } else {
@@ -382,6 +396,7 @@ impl EngineService {
                     Ok(Ok(_permit)) => {
                         let model = self.model();
                         let req = ScoreRequest {
+                            adaptive: config.limits.adaptive_reranking,
                             model: model.as_ref(),
                             retriever: &self.retriever,
                             query: &normalized,
@@ -434,6 +449,7 @@ impl EngineService {
         let latency_ms = started.elapsed().as_millis() as u64;
         let output = ExploreCodebaseOutput {
             stats: ExploreStats {
+                exact_lookup,
                 index_version: snapshot.index_version.clone(),
                 index_state: snapshot.index_state,
                 candidates: candidates.len(),
@@ -663,10 +679,12 @@ fn directory_bucket(rel_path: &str, max_depth: usize) -> String {
 
 fn compute_cache_key(
     root: &std::path::Path,
+    generation: u64,
     index_version: &str,
     input: &ExploreCodebaseInput,
 ) -> String {
     let mut hasher = Sha256::new();
+    hasher.update(generation.to_le_bytes());
     hasher.update(root.to_string_lossy().as_bytes());
     hasher.update(b"|");
     hasher.update(index_version.as_bytes());

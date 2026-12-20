@@ -123,8 +123,10 @@ impl DocTerms {
 ///
 /// Every `(term, doc)` BM25S score is precomputed at index time so query execution is
 /// purely contiguous slice gather + sum (zero `ln`/division at query time).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CompiledBm25s {
+    /// Corpus statistics needed by deltas even when only the compiled base was restored.
+    pub total_len: usize,
     /// Dense doc_id -> symbol_id mapping.
     pub doc_symbols: Vec<String>,
     /// Vocabulary: term -> column index into `indptr`.
@@ -226,9 +228,9 @@ impl LexicalIndex {
         let delta_total_len: usize = doc_symbols.iter().map(|s| self.docs[s].total_len).sum();
 
         let (n_f, avg_dl) = match base {
-            Some(b) if !b.docs.is_empty() => {
-                let b_len: usize = b.docs.values().map(|d| d.total_len).sum();
-                let total_docs = b.docs.len() + n_docs;
+            Some(b) if !b.compiled.doc_symbols.is_empty() => {
+                let b_len = b.compiled.total_len;
+                let total_docs = b.compiled.doc_symbols.len() + n_docs;
                 let avg = ((b_len + delta_total_len) as f32 / total_docs as f32).max(1.0);
                 (total_docs as f32, avg)
             }
@@ -296,6 +298,7 @@ impl LexicalIndex {
         }
 
         self.compiled = CompiledBm25s {
+            total_len: delta_total_len,
             doc_symbols,
             vocab,
             indptr,

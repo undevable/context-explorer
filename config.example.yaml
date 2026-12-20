@@ -18,12 +18,14 @@ model:
   warmup_on_start: true
 
 limits:
+  adaptive_reranking: true    # skip unnecessary model passes for precise lookups
   deadline_ms: 3000
   default_token_budget: 6000
   client_max_output_tokens: 20000   # keep below the client's MCP output limit
   max_concurrent_model_requests: 1
 
 index:
+  persist: true               # private per-worktree metadata and BM25S cache
   extra_ignore_file: .cxignore
   max_file_bytes: 1048576
 

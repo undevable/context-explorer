@@ -51,6 +51,7 @@ pub struct RelevanceOutcome {
 }
 
 pub struct ScoreRequest<'a> {
+    pub adaptive: bool,
     pub model: &'a dyn DecisionModelPort,
     pub retriever: &'a CandidateRetriever,
     pub query: &'a NormalizedQuery,
@@ -74,6 +75,56 @@ impl Default for RelevanceEngine {
 impl RelevanceEngine {
     pub fn new(thresholds: ScoringThresholds) -> Self {
         Self { thresholds }
+    }
+
+    /// Only a literal lookup is safe to answer from a pin. Behavioural questions,
+    /// ambiguous names and requests for callers still need the model.
+    pub fn exact_lookup(
+        query: &NormalizedQuery,
+        task: TaskType,
+        candidates: &[Candidate],
+    ) -> Option<RelevanceOutcome> {
+        if task != TaskType::Explain || query.exact_symbols.len() > 1 {
+            return None;
+        }
+        let mut pins = candidates.iter().filter(|c| c.pinned);
+        let candidate = pins.next()?;
+        let block = &candidate.block;
+        if pins.next().is_some()
+            || !query.scope_hints.is_empty()
+            || matches!(
+                block.kind,
+                cx_core::types::BlockKind::DocBlock | cx_core::types::BlockKind::ConfigBlock
+            )
+        {
+            return None;
+        }
+        let intent = query.raw_intent.trim().trim_end_matches(['?', '.']);
+        let (verb, target) = intent.split_once(char::is_whitespace)?;
+        if !matches!(
+            verb.to_ascii_lowercase().as_str(),
+            "find" | "show" | "locate"
+        ) {
+            return None;
+        }
+        let target = target.trim().trim_matches('`').trim_end_matches("()");
+        let matches = |s: &str| s == block.name || s == block.symbol_id;
+        if !matches(target) || query.exact_symbols.iter().any(|s| !matches(s)) {
+            return None;
+        }
+        Some(RelevanceOutcome {
+            scored_blocks: vec![ScoredBlock {
+                block: block.clone(),
+                level: Level::Full,
+                p_full: 1.0,
+                reasons: candidate.reasons.clone(),
+                pinned: true,
+            }],
+            scored_count: 0,
+            widened_query: false,
+            max_p_full: 1.0,
+            low_confidence_hint: None,
+        })
     }
 
     /// Run coarse-to-fine scoring via `DecisionModelPort` (§8.1).
@@ -101,6 +152,15 @@ impl RelevanceEngine {
 
         let caps = model.capabilities();
         let max_q = caps.max_questions.min(64);
+        let fine_cap = self
+            .thresholds
+            .max_fine_candidates
+            .min(if caps.supports_score {
+                max_q
+            } else {
+                max_q / 2
+            });
+        let skip_coarse = req.adaptive && candidates.len() <= fine_cap;
 
         // 1. Coarse pass: signatures of non-pinned, non-bypass candidates (§8.1).
         let coarse_pool: Vec<&Candidate> = candidates
@@ -110,7 +170,7 @@ impl RelevanceEngine {
             .collect();
 
         let mut coarse_scores: HashMap<String, f32> = HashMap::new();
-        if !coarse_pool.is_empty() {
+        if !skip_coarse && !coarse_pool.is_empty() {
             let (state, questions, tag_to_sym) =
                 build_coarse_request(query, &coarse_pool, caps.context_window);
             if !questions.is_empty() {
@@ -145,7 +205,7 @@ impl RelevanceEngine {
                     .get(&c.block.symbol_id)
                     .copied()
                     .unwrap_or(0.0);
-                if p >= self.thresholds.coarse_keep {
+                if skip_coarse || p >= self.thresholds.coarse_keep {
                     Some((*c, p))
                 } else {
                     None
@@ -153,13 +213,6 @@ impl RelevanceEngine {
             })
             .collect();
         survivors.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-
-        let fine_cap = if caps.supports_score {
-            self.thresholds.max_fine_candidates.min(max_q)
-        } else {
-            // Two `noul` questions per block when runtime lacks `score` (§8.1).
-            self.thresholds.max_fine_candidates.min(max_q / 2).max(1)
-        };
 
         for (c, _) in survivors {
             if fine_set.len() >= fine_cap {

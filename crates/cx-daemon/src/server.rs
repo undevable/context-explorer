@@ -260,6 +260,7 @@ async fn handle_connection(
                     "workspaces": service.config().workspaces.allow.clone(),
                     "sessions": service.session_count(),
                     "worktrees": service.indexer.store().worktree_count(),
+                    "restored_indexes": service.indexer.restored_indexes(),
                     "lsp_servers": service.lsp.active_server_count(),
                     "metrics": service.metrics.snapshot(),
                 });

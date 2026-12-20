@@ -32,6 +32,9 @@ const SECRET_PATTERNS: &[&str] = &[
 ];
 
 const GENERATED_PATTERNS: &[&str] = &[
+    ".git",
+    "**/.git",
+    "**/cx-index-cache/**",
     "node_modules/**",
     "**/node_modules/**",
     "vendor/**",

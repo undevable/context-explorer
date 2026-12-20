@@ -179,6 +179,9 @@ impl ExploreCodebaseInput {
 /// Stats returned with `explore_codebase` (§9.1).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExploreStats {
+    /// A unique definition lookup served without scheduling the decision model.
+    #[serde(default)]
+    pub exact_lookup: bool,
     pub index_version: String,
     pub index_state: IndexState,
     pub candidates: usize,

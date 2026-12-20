@@ -192,6 +192,8 @@ impl ModelConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LimitsConfig {
+    #[serde(default = "default_true")]
+    pub adaptive_reranking: bool,
     #[serde(default = "default_deadline_ms")]
     pub deadline_ms: u64,
     #[serde(default = "default_token_budget")]
@@ -221,6 +223,7 @@ fn default_max_concurrent_model_requests() -> usize {
 impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
+            adaptive_reranking: true,
             deadline_ms: default_deadline_ms(),
             default_token_budget: default_token_budget(),
             client_max_output_tokens: default_client_max_output_tokens(),
@@ -231,6 +234,8 @@ impl Default for LimitsConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexConfig {
+    #[serde(default = "default_true")]
+    pub persist: bool,
     #[serde(default = "default_extra_ignore_file")]
     pub extra_ignore_file: String,
     #[serde(default = "default_max_file_bytes")]
@@ -248,6 +253,7 @@ fn default_max_file_bytes() -> usize {
 impl Default for IndexConfig {
     fn default() -> Self {
         Self {
+            persist: true,
             extra_ignore_file: default_extra_ignore_file(),
             max_file_bytes: default_max_file_bytes(),
         }

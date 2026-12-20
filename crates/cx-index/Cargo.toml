@@ -8,13 +8,17 @@ license.workspace = true
 anyhow.workspace = true
 cx-core = { path = "../cx-core" }
 dashmap.workspace = true
+dirs.workspace = true
 ignore.workspace = true
+libc.workspace = true
 notify.workspace = true
 parking_lot.workspace = true
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tree-sitter.workspace = true

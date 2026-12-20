@@ -1,12 +1,13 @@
 use crate::git_history::HistorySignals;
 use crate::graph::CodeGraph;
-use crate::lexical::{LexicalHit, LexicalIndex};
+use crate::lexical::{CompiledBm25s, LexicalHit, LexicalIndex};
 use crate::parsers::ParsedFile;
 use cx_core::types::{Block, BlockTag, IndexState};
 use dashmap::DashMap;
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,7 @@ pub struct IndexStore {
 /// Consistent point-in-time snapshot of a worktree index for a single request (§11.2).
 #[derive(Debug, Clone)]
 pub struct WorktreeSnapshot {
+    pub generation: u64,
     pub workspace_root: PathBuf,
     pub index_version: String,
     pub index_state: IndexState,
@@ -61,6 +63,7 @@ impl WorktreeSnapshot {
 }
 
 pub struct WorktreeState {
+    generation: u64,
     pub workspace_root: PathBuf,
     pub base_commit: String,
     pub delta_version: u64,
@@ -86,6 +89,7 @@ pub struct WorktreeState {
 impl WorktreeState {
     pub fn new(workspace_root: PathBuf) -> Self {
         Self {
+            generation: 0,
             workspace_root,
             base_commit: "warming".to_string(),
             delta_version: 0,
@@ -120,6 +124,7 @@ impl WorktreeState {
             .collect();
 
         WorktreeSnapshot {
+            generation: self.generation,
             workspace_root: self.workspace_root.clone(),
             index_version: self.index_version(),
             index_state: self.index_state,
@@ -141,6 +146,16 @@ impl WorktreeState {
         files: Vec<(String, String, Arc<ParsedFile>)>,
         history: HistorySignals,
     ) {
+        self.install_snapshot(base_commit, &files, history, None);
+    }
+
+    pub(crate) fn install_snapshot(
+        &mut self,
+        base_commit: String,
+        files: &[(String, String, Arc<ParsedFile>)],
+        history: HistorySignals,
+        restored: Option<CompiledBm25s>,
+    ) {
         let mut path_map = HashMap::new();
         let mut file_imports = HashMap::new();
         let mut blocks = HashMap::new();
@@ -150,17 +165,23 @@ impl WorktreeState {
 
         for (rel_path, fhash, parsed) in files {
             all_files.insert(rel_path.clone());
-            path_map.insert(rel_path.clone(), fhash);
+            path_map.insert(rel_path.clone(), fhash.clone());
             file_imports.insert(rel_path.clone(), parsed.imports.clone());
             let mut syms = Vec::with_capacity(parsed.blocks.len());
             for b in &parsed.blocks {
-                base_lex.upsert(b);
+                if restored.is_none() {
+                    base_lex.upsert(b);
+                }
                 syms.push(b.symbol_id.clone());
                 blocks.insert(b.symbol_id.clone(), b.clone());
             }
-            file_to_symbols.insert(rel_path, syms);
+            file_to_symbols.insert(rel_path.clone(), syms);
         }
-        base_lex.compile();
+        if let Some(compiled) = restored {
+            base_lex.compiled = compiled;
+        } else {
+            base_lex.compile();
+        }
 
         let graph = CodeGraph::rebuild(blocks.values(), &file_imports, &all_files);
         // Tag blocks in hub files with `BlockTag::Hub` (§7.1).
@@ -170,6 +191,9 @@ impl WorktreeState {
             }
         }
 
+        // A rebuild or eviction can reuse the same HEAD and delta number with new contents.
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+        self.generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
         self.base_commit = base_commit;
         self.delta_version = 0;
         self.delta_file_count = 0;

@@ -167,10 +167,105 @@ func (s *Store) Get(key string) string {
 
 fn make_config(allow_root: &Path) -> Config {
     let mut cfg = Config::default();
+    cfg.index.persist = false;
     cfg.workspaces.allow = vec![allow_root.to_path_buf()];
     cfg.model.backend = ModelBackend::Mock;
     cfg.model.warmup_on_start = false;
     cfg
+}
+
+#[tokio::test]
+async fn shared_service_keeps_roots_and_rebuilt_indexes_distinct() {
+    let parent = TempDir::new().unwrap();
+    let root = parent.path().canonicalize().unwrap();
+    let a = root.join("a");
+    let b = root.join("b");
+    let write = |dir: &Path, n: u32| {
+        write_file(
+            dir,
+            "src/lib.rs",
+            &format!("pub fn branch_value() -> u32 {{ {n} }}\n"),
+        );
+    };
+    write(&a, 11);
+    write(&b, 22);
+    let svc = EngineService::new(make_config(&root));
+    let query = |dir: &Path| ExploreCodebaseInput {
+        workspace_root: dir.display().to_string(),
+        intent: "Explain branch_value".into(),
+        task_type: TaskType::Explain,
+        keywords_or_symbols: vec![],
+        scope_hints: vec![],
+        token_budget: 2000,
+    };
+    let (left, right) = tokio::join!(
+        svc.explore_codebase(None, query(&a)),
+        svc.explore_codebase(None, query(&b)),
+    );
+    assert!(left.unwrap().blocks[0].content.contains("11"));
+    assert!(right.unwrap().blocks[0].content.contains("22"));
+    write(&a, 33);
+    svc.indexer.index_workspace_full(&a);
+    let changed = svc.explore_codebase(None, query(&a)).await.unwrap();
+    assert!(
+        changed.blocks[0].content.contains("33"),
+        "stale after rebuilding at the same HEAD"
+    );
+    let unchanged = svc.explore_codebase(None, query(&b)).await.unwrap();
+    assert!(unchanged.blocks[0].content.contains("22"));
+    assert_eq!(svc.metrics.snapshot().cache_hits, 1);
+}
+
+#[tokio::test]
+async fn adaptive_lookup_bypasses_only_unambiguous_definition_requests() {
+    let dir = TempDir::new().unwrap();
+    write_file(
+        dir.path(),
+        "one.rs",
+        "fn invoice_total() -> u32 { 11 }\nfn compute_tax() {}\n",
+    );
+    write_file(dir.path(), "two.rs", "fn compute_tax() {}\n");
+    let mut cfg = make_config(dir.path());
+    let svc = EngineService::with_model(
+        cfg.clone(),
+        Arc::new(MockDecisionModel {
+            fail_with: Some(DegradedReason::ModelUnavailable),
+            ..Default::default()
+        }),
+    );
+    let query = |intent: &str| ExploreCodebaseInput {
+        workspace_root: dir.path().display().to_string(),
+        intent: intent.into(),
+        task_type: TaskType::Explain,
+        keywords_or_symbols: vec![],
+        scope_hints: vec![],
+        token_budget: 2000,
+    };
+    let out = svc
+        .explore_codebase(None, query("Find invoice_total"))
+        .await
+        .unwrap();
+    assert!(out.stats.exact_lookup && !out.stats.degraded);
+    assert_eq!(out.stats.scored, 0);
+    assert_eq!(out.blocks[0].symbol_id, "one.rs::invoice_total");
+    for intent in [
+        "Find compute_tax",
+        "Find callers of invoice_total",
+        "Explain invoice_total",
+    ] {
+        let result = svc.explore_codebase(None, query(intent)).await.unwrap();
+        assert!(
+            result.stats.degraded && !result.stats.exact_lookup,
+            "{intent}"
+        );
+    }
+    cfg.limits.adaptive_reranking = false;
+    svc.apply_config(cfg);
+    let forced = svc
+        .explore_codebase(None, query("Find invoice_total"))
+        .await
+        .unwrap();
+    assert!(forced.stats.degraded && !forced.stats.exact_lookup);
 }
 
 #[tokio::test]

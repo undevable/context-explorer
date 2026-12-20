@@ -367,6 +367,8 @@ lsp:
                     "latency_ms": stats["latency_ms"],
                     "wall_ms": wall_ms,
                     "degraded": stats["degraded"],
+                    "exact_lookup": stats.get("exact_lookup", False),
+                    "scored": stats["scored"],
                     "degraded_reason": stats["degraded_reason"],
                     "cx_tokens": cx_tokens,
                     "grep_tokens": grep_base["tokens"],

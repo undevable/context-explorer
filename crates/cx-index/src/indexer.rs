@@ -1,4 +1,5 @@
 use crate::chunkers::ChunkerRegistry;
+use crate::disk_cache::{DiskCache, Image};
 use crate::git_history::{git_head_short, HistorySignals};
 use crate::parsers::{ParsedFile, ParserRegistry};
 use crate::store::{IndexStore, WorktreeSnapshot};
@@ -13,6 +14,7 @@ use ignore::WalkBuilder;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -29,6 +31,8 @@ pub struct WorkspaceIndexer {
     extra_ignore_file: String,
     watchers: DashMap<PathBuf, RecommendedWatcher>,
     init_locks: DashMap<PathBuf, Arc<parking_lot::Mutex<()>>>,
+    cache_dir: Option<PathBuf>,
+    restored_indexes: AtomicUsize,
 }
 
 impl WorkspaceIndexer {
@@ -41,6 +45,8 @@ impl WorkspaceIndexer {
             extra_ignore_file: config.extra_ignore_file.clone(),
             watchers: DashMap::new(),
             init_locks: DashMap::new(),
+            cache_dir: config.persist.then(dirs::cache_dir).flatten(),
+            restored_indexes: AtomicUsize::new(0),
         }
     }
 
@@ -48,12 +54,28 @@ impl WorkspaceIndexer {
         &self.store
     }
 
+    pub fn restored_indexes(&self) -> usize {
+        self.restored_indexes.load(Ordering::Relaxed)
+    }
+
+    fn current_snapshot(&self, root: &Path) -> Option<WorktreeSnapshot> {
+        let snap = self.store.snapshot(root)?;
+        if snap.index_state != IndexState::Ready {
+            return None;
+        }
+        // In a linked worktree .git is a pointer file; HEAD changes outside our watcher.
+        if root.join(".git").is_file()
+            && git_head_short(root).is_some_and(|head| head != snap.history.head_short)
+        {
+            return None;
+        }
+        Some(snap)
+    }
+
     /// Ensure a worktree is indexed and watched; builds synchronously on first use.
     pub fn ensure_indexed_sync(self: &Arc<Self>, canonical_root: &Path) -> WorktreeSnapshot {
-        if let Some(snap) = self.store.snapshot(canonical_root) {
-            if snap.index_state != IndexState::Warming {
-                return snap;
-            }
+        if let Some(snap) = self.current_snapshot(canonical_root) {
+            return snap;
         }
         let lock = self
             .init_locks
@@ -61,13 +83,13 @@ impl WorkspaceIndexer {
             .or_insert_with(|| Arc::new(parking_lot::Mutex::new(())))
             .clone();
         let _guard = lock.lock();
-        if let Some(snap) = self.store.snapshot(canonical_root) {
-            if snap.index_state != IndexState::Warming {
-                return snap;
-            }
+        if let Some(snap) = self.current_snapshot(canonical_root) {
+            return snap;
         }
-        self.index_workspace_full(canonical_root);
+        // Queue writes that arrive during the first walk. The watcher takes this
+        // same root's init lock before applying its batch.
         self.start_watcher(canonical_root);
+        self.index_workspace_full(canonical_root);
         self.store.snapshot(canonical_root).unwrap_or_else(|| {
             self.index_workspace_full(canonical_root);
             self.store
@@ -96,6 +118,12 @@ impl WorkspaceIndexer {
             builder.add_custom_ignore_filename(&self.extra_ignore_file);
         }
 
+        let disk = self
+            .cache_dir
+            .as_deref()
+            .and_then(|dir| DiskCache::open(dir, canonical_root));
+        let mut image = disk.as_ref().and_then(DiskCache::load);
+        let mut all_hit = true;
         let mut parsed_files: Vec<(String, String, Arc<ParsedFile>)> = Vec::new();
         for entry in builder.build().flatten() {
             let path = entry.path();
@@ -109,7 +137,10 @@ impl WorkspaceIndexer {
                 continue;
             }
             let rel_str = rel.to_string_lossy().replace('\\', "/");
-            if let Some((fhash, parsed)) = self.parse_file(canonical_root, &rel_str) {
+            if let Some((fhash, parsed, hit)) =
+                self.parse_cached(canonical_root, &rel_str, image.as_mut())
+            {
+                all_hit &= hit;
                 parsed_files.push((rel_str, fhash, parsed));
             }
         }
@@ -117,11 +148,22 @@ impl WorkspaceIndexer {
         let history = HistorySignals::mine(canonical_root);
         let base_commit = history.head_short.clone();
 
-        {
+        // New, deleted, ignored or changed files require new corpus statistics.
+        let compiled = image.and_then(|img| img.complete(all_hit));
+        let restored = compiled.is_some();
+        let base = {
             let mut g = wt.write();
-            g.install_base(base_commit, parsed_files, history);
+            g.install_snapshot(base_commit, &parsed_files, history, compiled);
+            Arc::clone(&g.base_lexical)
+        };
+        if restored {
+            self.restored_indexes.fetch_add(1, Ordering::Relaxed);
+        } else if let Some(cache) = disk {
+            if let Err(error) = cache.save(&parsed_files, &base.compiled) {
+                debug!(%error, "skipping persistent index");
+            }
         }
-        info!(root = %canonical_root.display(), "indexed workspace");
+        info!(root = %canonical_root.display(), restored, "indexed workspace");
     }
 
     /// Parse a single file after verifying symlink confinement and file size limits.
@@ -130,7 +172,23 @@ impl WorkspaceIndexer {
         canonical_root: &Path,
         rel_path: &str,
     ) -> Option<(String, Arc<ParsedFile>)> {
+        self.parse_cached(canonical_root, rel_path, None)
+            .map(|(hash, file, _)| (hash, file))
+    }
+
+    fn parse_cached(
+        &self,
+        canonical_root: &Path,
+        rel_path: &str,
+        image: Option<&mut Image>,
+    ) -> Option<(String, Arc<ParsedFile>, bool)> {
         let resolved = resolve_confined_path(canonical_root, rel_path).ok()?;
+        if self
+            .exclusions
+            .is_excluded_path(resolved.strip_prefix(canonical_root).ok()?)
+        {
+            return None;
+        }
         let meta = std::fs::metadata(&resolved).ok()?;
         if !meta.is_file() || meta.len() as usize > self.exclusions.max_file_bytes() {
             return None;
@@ -142,19 +200,22 @@ impl WorkspaceIndexer {
         let fhash = file_hash(&bytes);
         // Content-addressed cache key combines blob hash and rel_path (since symbol_id embeds rel_path).
         let cache_key = format!("{fhash}:{rel_path}");
-        if let Some(cached) = self.store.get_blob(&cache_key) {
-            return Some((fhash, cached));
-        }
-
         let source = String::from_utf8(bytes).ok()?;
-        let parsed = if let Some(parser) = self.parsers.parser_for(rel_path) {
+        let cached = image.and_then(|img| img.take(rel_path, &fhash, &source));
+        let hit = cached.is_some();
+        if let Some(shared) = self.store.get_blob(&cache_key) {
+            return Some((fhash, shared, hit));
+        }
+        let parsed = if let Some(file) = cached {
+            file
+        } else if let Some(parser) = self.parsers.parser_for(rel_path) {
             parser.parse(rel_path, &source, &fhash)
         } else {
             self.chunkers.chunk(rel_path, &source, &fhash)
         };
         let arc = Arc::new(parsed);
         self.store.put_blob(cache_key, Arc::clone(&arc));
-        Some((fhash, arc))
+        Some((fhash, arc, hit))
     }
 
     /// Re-index a single changed or deleted file into the worktree delta (§8.4).
@@ -236,7 +297,7 @@ impl WorkspaceIndexer {
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<PathBuf>>();
         let watcher_res = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
             if let Ok(event) = res {
-                if !event.paths.is_empty() {
+                if !event.kind.is_access() && !event.paths.is_empty() {
                     let _ = tx.send(event.paths);
                 }
             }
@@ -291,6 +352,20 @@ impl WorkspaceIndexer {
                 let idx = Arc::clone(&indexer);
                 let r = root.clone();
                 let _ = tokio::task::spawn_blocking(move || {
+                    let lock = idx.init_locks.get(&r).map(|v| v.clone());
+                    let _guard = lock.as_ref().map(|l| l.lock());
+                    if !idx.store.contains_worktree(&r) {
+                        return;
+                    }
+                    if batch.iter().any(|p| {
+                        p.ends_with(".gitignore")
+                            || p.ends_with(".ignore")
+                            || (!idx.extra_ignore_file.is_empty()
+                                && p.ends_with(&idx.extra_ignore_file))
+                    }) {
+                        idx.index_workspace_full(&r);
+                        return;
+                    }
                     if head_changed {
                         let new_head = git_head_short(&r).unwrap_or_else(|| "local".into());
                         let wt = idx.store.get_or_create_worktree(&r);
@@ -311,5 +386,73 @@ impl WorkspaceIndexer {
 
     pub fn stop_watcher(&self, canonical_root: &Path) {
         self.watchers.remove(canonical_root);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn persisted_base_validates_live_files_and_recovers_from_corruption() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let build = || {
+            let mut idx =
+                WorkspaceIndexer::new(Arc::new(IndexStore::new()), &IndexConfig::default());
+            idx.cache_dir = Some(cache.path().to_path_buf());
+            idx.index_workspace_full(&root);
+            idx
+        };
+        fs::write(root.join("a.rs"), "fn lookup_value() -> u32 { 11 }\n").unwrap();
+        fs::write(root.join("b.rs"), "fn keep_me() {}\n").unwrap();
+        fs::write(root.join(".env"), "PRIVATE_TEST_MARKER=1").unwrap();
+        let cold = build();
+        let warm = build();
+        assert_eq!(cold.restored_indexes(), 0);
+        assert_eq!(warm.restored_indexes(), 1);
+        let snapshot = |idx: &WorkspaceIndexer| idx.store.snapshot(&root).unwrap();
+        let warm_view = snapshot(&warm);
+        assert!(warm_view
+            .block("a.rs::lookup_value")
+            .unwrap()
+            .body
+            .contains("11"));
+        assert!(!warm_view.file_to_symbols.contains_key(".env"));
+        let scores = |idx: &WorkspaceIndexer| {
+            snapshot(idx)
+                .search_lexical(&["lookup".into()], 10)
+                .into_iter()
+                .map(|h| (h.symbol_id, h.total_score))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(scores(&cold), scores(&warm));
+        fs::write(root.join("a.rs"), "fn lookup_value() -> u32 { 22 }\n").unwrap();
+        for idx in [&cold, &warm] {
+            idx.apply_file_change(&root, &root.join("a.rs"));
+        }
+        assert_eq!(scores(&cold), scores(&warm));
+        fs::write(root.join(".cxignore"), "b.rs\n").unwrap();
+        let changed = build();
+        assert_eq!(changed.restored_indexes(), 0);
+        let view = snapshot(&changed);
+        assert!(view
+            .block("a.rs::lookup_value")
+            .unwrap()
+            .body
+            .contains("22"));
+        assert!(view.block("b.rs::keep_me").is_none());
+        fs::remove_file(root.join("a.rs")).unwrap();
+        let deleted = build();
+        assert!(scores(&deleted).is_empty());
+        let dir = cache.path().join("cx-index-cache");
+        let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        fs::write(&path, "truncated").unwrap();
+        assert_eq!(build().restored_indexes(), 0);
+        assert_eq!(build().restored_indexes(), 1);
     }
 }
