@@ -27,6 +27,7 @@ impl SymbolResolver {
                 read_block_from_disk(canonical_root, block, &mut file_cache)
             else {
                 return ResolveSymbolOutput {
+                    resolved_workspace_root: None,
                     status: ResolveStatus::Deleted,
                     symbol_id: block.symbol_id.clone(),
                     file_path: None,
@@ -45,6 +46,7 @@ impl SymbolResolver {
             };
 
             return ResolveSymbolOutput {
+                resolved_workspace_root: None,
                 status,
                 symbol_id: block.symbol_id.clone(),
                 file_path: Some(block.file_path.clone()),
@@ -114,6 +116,7 @@ impl SymbolResolver {
 
         if pool.is_empty() {
             return ResolveSymbolOutput {
+                resolved_workspace_root: None,
                 status: ResolveStatus::Deleted,
                 symbol_id: input.symbol_id.clone(),
                 file_path: None,
@@ -154,6 +157,7 @@ impl SymbolResolver {
                 read_block_from_disk(canonical_root, winner, &mut file_cache)
             else {
                 return ResolveSymbolOutput {
+                    resolved_workspace_root: None,
                     status: ResolveStatus::Deleted,
                     symbol_id: input.symbol_id.clone(),
                     file_path: None,
@@ -165,6 +169,7 @@ impl SymbolResolver {
                 };
             };
             ResolveSymbolOutput {
+                resolved_workspace_root: None,
                 status: ResolveStatus::Moved,
                 symbol_id: winner.symbol_id.clone(),
                 file_path: Some(winner.file_path.clone()),
@@ -191,6 +196,7 @@ impl SymbolResolver {
                 })
                 .collect();
             ResolveSymbolOutput {
+                resolved_workspace_root: None,
                 status: ResolveStatus::Ambiguous,
                 symbol_id: input.symbol_id.clone(),
                 file_path: None,

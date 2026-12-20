@@ -109,12 +109,8 @@ fn is_identifier_shaped(word: &str) -> bool {
     if w.contains('_') {
         return true;
     }
-    let chars: Vec<char> = w.chars().collect();
-    chars
-        .windows(2)
-        .skip(1)
-        .any(|p| p[0].is_lowercase() && p[1].is_uppercase())
-        || (chars[0].is_lowercase() && chars.iter().any(|c| c.is_uppercase()))
+    // Use the same acronym boundaries as the index (HTTPServer, OAuth2Client).
+    tokenize(w).len() > 1
 }
 
 pub struct QueryNormalizer {
@@ -235,12 +231,12 @@ mod tests {
     #[test]
     fn identifier_shaped_intent_words_become_intent_symbols() {
         let q = QueryNormalizer::new().normalize(&input(
-            "Fix jsonable_encoder and getCookie in OAuth2PasswordBearer, not HTTP or Fix",
+            "Fix jsonable_encoder and getCookie in OAuth2PasswordBearer and HTTPServer, not HTTP or Fix",
             &["getCookie"],
         ));
         assert_eq!(
             q.intent_symbols,
-            vec!["jsonable_encoder", "OAuth2PasswordBearer"]
+            vec!["jsonable_encoder", "OAuth2PasswordBearer", "HTTPServer"]
         );
         assert_eq!(q.exact_symbols, vec!["getCookie"]);
     }

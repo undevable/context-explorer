@@ -531,7 +531,9 @@ impl EngineService {
                 .await
                 .map_err(|e| CxError::Internal(e.to_string()))?;
 
-        let out = SymbolResolver::resolve(&canonical_root, &snapshot, &input);
+        let mut out = SymbolResolver::resolve(&canonical_root, &snapshot, &input);
+        out.resolved_workspace_root =
+            resolved_root_if_narrowed(&input.workspace_root, &canonical_root);
         self.metrics.record_resolve(out.status);
         Ok(out)
     }

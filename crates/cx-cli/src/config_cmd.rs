@@ -1,4 +1,5 @@
 use crate::bridge;
+use anyhow::Context;
 use clap::Subcommand;
 use cx_core::config::Config;
 use cx_core::config_edit::ConfigDocument;
@@ -45,7 +46,10 @@ pub async fn add(target: &Target<'_>, paths: &[PathBuf]) -> anyhow::Result<()> {
     let mut changed = false;
     for p in &paths {
         let canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
-        if doc.add_workspace(p)? {
+        if doc
+            .add_workspace(p)
+            .context("Run `cx add` from an existing repository directory or supply its path")?
+        {
             println!("+ {}", canonical.display());
             changed = true;
         } else {

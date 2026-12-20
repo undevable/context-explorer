@@ -1,7 +1,9 @@
 mod bridge;
 mod config_cmd;
 mod tui;
+mod update;
 
+use anyhow::Context;
 use clap::{Parser, Subcommand};
 use cx_core::config::Config;
 use std::path::PathBuf;
@@ -51,6 +53,12 @@ enum Commands {
     },
     /// Request graceful shutdown of the running `cxd` daemon.
     Shutdown,
+    /// Upgrade cx and cxd together from the latest stable GitHub release.
+    Update {
+        /// Report available updates without downloading binaries or changing files.
+        #[arg(long)]
+        check: bool,
+    },
     /// Allow workspace roots (default: current directory); applies live to a running `cxd`.
     Add { paths: Vec<PathBuf> },
     /// Remove workspace roots (default: current directory); applies live to a running `cxd`.
@@ -96,11 +104,16 @@ async fn main() -> anyhow::Result<()> {
         Commands::Add { paths } => return config_cmd::add(&target, &paths).await,
         Commands::Remove { paths } => return config_cmd::remove(&target, &paths).await,
         Commands::List => return config_cmd::list(&target),
-        Commands::Config { action } => return config_cmd::run(&target, action).await,
+        Commands::Config { action } => {
+            return config_cmd::run(&target, action)
+                .await
+                .context("Check `cx config path` and `cx config show` for valid keys and values")
+        }
         other => other,
     };
 
-    let mut cfg = Config::load(cli.config.as_deref())?;
+    let mut cfg = Config::load(cli.config.as_deref())
+        .context("Check the YAML file reported by `cx config path`")?;
     if let Some(sock) = &cli.socket {
         cfg.daemon.socket = sock.display().to_string();
     }
@@ -114,6 +127,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Reload => {
             config_cmd::reload_daemon(&cfg.resolved_socket_path(), None).await;
+        }
+        Commands::Update { check } => {
+            update::run(check, &cfg.resolved_socket_path()).await?;
         }
         Commands::Mcp {
             client_name,
@@ -129,7 +145,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Status => {
             let sock = cfg.resolved_socket_path();
-            let val = bridge::send_control_rpc(&sock, "cx/status").await?;
+            let val = bridge::send_control_rpc(&sock, "cx/status").await.context(
+                "Connect an MCP client with `cx mcp` to start cxd, then retry `cx status`",
+            )?;
             println!("{}", serde_json::to_string_pretty(&val)?);
         }
         Commands::Top { interval_ms, once } => {
@@ -138,7 +156,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Shutdown => {
             let sock = cfg.resolved_socket_path();
-            let val = bridge::send_control_rpc(&sock, "cx/shutdown").await?;
+            let val = bridge::send_control_rpc(&sock, "cx/shutdown")
+                .await
+                .context("Check `cx status` and the selected socket; cxd may already be stopped")?;
             println!("{}", serde_json::to_string_pretty(&val)?);
         }
         Commands::ConfigInit { output, force } => {

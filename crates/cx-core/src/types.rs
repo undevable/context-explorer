@@ -274,6 +274,8 @@ pub struct AmbiguousCandidate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolveSymbolOutput {
     pub status: ResolveStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_workspace_root: Option<String>,
     pub symbol_id: String,
     pub file_path: Option<String>,
     pub file_hash: Option<String>,

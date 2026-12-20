@@ -258,6 +258,7 @@ async fn explore_codebase_pins_symbols_reads_disk_and_resolves_di_nondestructive
         .expect("pinned verify_token must be returned");
     assert!(jwt.pinned);
     assert_eq!(jwt.level, Level::Full);
+    assert_eq!(out.blocks[0].symbol_id, jwt.symbol_id);
     assert!(jwt.content.contains("decode_claims"));
 
     // Test non-destructive DI expansion on PaymentGateway (two implementations).
@@ -1003,6 +1004,23 @@ async fn parent_folder_resolves_to_single_allowed_repo_without_extra_setup() {
         .any(|b| b.symbol_id == "src/billing.rs::compute_invoice_total"));
     assert!(out.blocks.iter().all(|b| !b.file_path.contains("notes/")));
 
+    let resolved = svc
+        .resolve_symbol(
+            None,
+            ResolveSymbolInput {
+                workspace_root: parent.path().display().to_string(),
+                symbol_id: "src/billing.rs::compute_invoice_total".into(),
+                block_hash: None,
+                include_content: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resolved.resolved_workspace_root.as_deref(),
+        Some(repo_canon.to_str().unwrap())
+    );
+
     let direct = svc.explore_codebase(None, input(&repo)).await.unwrap();
     assert!(direct.resolved_workspace_root.is_none());
 
@@ -1053,6 +1071,35 @@ fn retrieve_ids(
     };
     let q = QueryNormalizer::new().normalize(&input);
     CandidateRetriever::new().retrieve(&q, task_type, &snap, 64)
+}
+
+#[tokio::test]
+async fn usage_queries_promote_real_calls_not_text_mentions() {
+    use cx_core::types::Reason;
+
+    let dir = TempDir::new().unwrap();
+    write_file(
+        dir.path(),
+        "src/billing.rs",
+        r#"
+fn invoice_total() -> u32 { 10 }
+fn receipt() -> u32 { invoice_total() }
+fn unrelated() -> &'static str { "invoice_total" }
+"#,
+    );
+    let hits = retrieve_ids(
+        dir.path(),
+        "Find callers of invoice_total",
+        TaskType::Explain,
+    );
+    let related: Vec<_> = hits
+        .iter()
+        .filter(|h| h.reasons.contains(&Reason::Related))
+        .map(|h| h.block.name.as_str())
+        .collect();
+    assert_eq!(related, ["receipt"]);
+    let plain = retrieve_ids(dir.path(), "Explain invoice_total", TaskType::Explain);
+    assert!(!plain.iter().any(|h| h.reasons.contains(&Reason::Related)));
 }
 
 #[tokio::test]

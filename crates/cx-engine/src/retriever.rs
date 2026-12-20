@@ -247,6 +247,34 @@ impl CandidateRetriever {
             }
         }
 
+        // Reverse call edges are name-based, not proof of type resolution. Only promote
+        // callers for explicit usage questions, and let the model check their bodies.
+        if query.terms.iter().any(|t| {
+            matches!(
+                t.as_str(),
+                "caller" | "callers" | "calls" | "invokes" | "usages" | "references"
+            )
+        }) {
+            let names: BTreeSet<_> = pinned_ids
+                .iter()
+                .filter_map(|id| snapshot.block(id))
+                .map(|b| &b.name)
+                .collect();
+            for name in names {
+                if let Some(callers) = snapshot.graph.called_by.get(name) {
+                    for id in callers.iter().take(32) {
+                        if !pinned_ids.contains(id) && snapshot.block(id).is_some() {
+                            *scores.entry(id.clone()).or_default() += 1.6 / (RRF_K + 1.0);
+                            reasons
+                                .entry(id.clone())
+                                .or_default()
+                                .insert(Reason::Related);
+                        }
+                    }
+                }
+            }
+        }
+
         // Body-match bypass (§8.1): strong lexical body match on code blocks skips coarse pass,
         // capped so coarse survivors always retain the majority of fine-pass slots.
         body_bypass_candidates.sort_by(|a, b| {

@@ -56,6 +56,10 @@ Preserve these invariants when making changes:
 
 ## 5. Build, Test & Verification
 
+`cx update --check` checks the latest stable release. `cx update` stages and verifies
+the matching `cx` and `cxd` before replacing them. To verify the public download path
+without installing anything, run `cargo test -p cx-cli stage_published_binaries_in_isolation -- --ignored`.
+
 ```bash
 # Build all crates and binaries (cx, cxd)
 cargo build --workspace

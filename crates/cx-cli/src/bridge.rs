@@ -202,7 +202,10 @@ async fn emit_engine_unavailable<W: AsyncWriteExt + Unpin>(
             id,
             -32000,
             format!("ENGINE_UNAVAILABLE: {detail}"),
-            Some(json!({ "code": "ENGINE_UNAVAILABLE" })),
+            Some(json!({
+                "code": "ENGINE_UNAVAILABLE",
+                "suggestion": cx_core::protocol::error_suggestion("ENGINE_UNAVAILABLE")
+            })),
         )
     };
     let mut line = serde_json::to_string(&resp)?;

@@ -46,7 +46,12 @@ fn cx_mcp_bridge_returns_engine_unavailable_when_daemon_missing() {
     assert_eq!(resp["id"], 1);
     assert_eq!(resp["result"]["isError"], true);
     let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(txt.contains("ENGINE_UNAVAILABLE"));
+    let body: serde_json::Value = serde_json::from_str(txt).unwrap();
+    assert_eq!(body["error"]["code"], "ENGINE_UNAVAILABLE");
+    assert!(body["error"]["suggestion"]
+        .as_str()
+        .unwrap()
+        .contains("cx status"));
 
     drop(stdin);
     let status = child.wait().unwrap();

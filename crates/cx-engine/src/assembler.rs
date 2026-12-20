@@ -248,6 +248,11 @@ impl ContextAssembler {
             .map(|sb| (sb.block.symbol_id.as_str(), &sb.block))
             .collect();
         packer.promote_skeletons_within_budget(&block_by_sym);
+        // A pinned definition may have been promoted after packing. Show it before
+        // indirect matches without changing which blocks fit the budget.
+        packer
+            .output_blocks
+            .sort_by_key(|b| !(b.pinned && b.level == Level::Full));
 
         let unique_files: HashSet<&str> = packer
             .output_blocks

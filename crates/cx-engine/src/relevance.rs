@@ -170,8 +170,11 @@ impl RelevanceEngine {
             }
         }
         // Ensure at least top-6 candidates reach fine pass even if coarse scores are modest.
-        if fine_set.is_empty() {
-            for c in candidates.iter().take(6.min(fine_cap)) {
+        if fine_set.len() < 6.min(fine_cap) {
+            for c in candidates {
+                if fine_set.len() >= 6.min(fine_cap) {
+                    break;
+                }
                 if seen_fine.insert(c.block.symbol_id.clone()) {
                     fine_set.push(c);
                 }
@@ -367,6 +370,28 @@ fn sanitize_delimiters(text: &str) -> String {
     text.replace("[B", "[ B").replace("[/B", "[/ B")
 }
 
+fn model_task(query: &NormalizedQuery) -> String {
+    let mut task = sanitize_delimiters(&query.raw_intent);
+    for (label, hints) in [
+        ("Identifiers", &query.exact_symbols),
+        ("Preferred paths", &query.scope_hints),
+    ] {
+        if !hints.is_empty() {
+            let value: String = hints.join(", ").chars().take(512).collect();
+            task.push_str(&format!("\n{label}: {}", sanitize_delimiters(&value)));
+        }
+    }
+    task
+}
+
+fn model_location(block: &Block) -> String {
+    if block.scope_chain.is_empty() {
+        sanitize_delimiters(&block.file_path)
+    } else {
+        sanitize_delimiters(&block.symbol_id)
+    }
+}
+
 /// Build request-local `[B00]...[/B00]` coarse pass state (§8.1).
 fn build_coarse_request(
     query: &NormalizedQuery,
@@ -374,10 +399,7 @@ fn build_coarse_request(
     context_window: usize,
 ) -> (String, BTreeMap<String, Question>, Vec<(String, String)>) {
     let token_cap = (context_window * 85) / 100;
-    let mut state = format!(
-        "Task: {}\n\nCandidates:\n",
-        sanitize_delimiters(&query.raw_intent)
-    );
+    let mut state = format!("Task: {}\n\nCandidates:\n", model_task(query));
     let mut used_tokens = estimate_tokens(&state);
     let mut questions = BTreeMap::new();
     let mut tag_map = Vec::with_capacity(candidates.len());
@@ -386,7 +408,7 @@ fn build_coarse_request(
         let tag = format!("B{idx:02}");
         let mut entry = format!(
             "[{tag}] {} ({:?}) - {}\n",
-            cand.block.file_path,
+            model_location(&cand.block),
             cand.block.kind,
             sanitize_delimiters(&cand.block.signature)
         );
@@ -430,10 +452,7 @@ fn build_fine_request<'a>(
     Vec<(String, &'a Candidate)>,
 ) {
     let token_cap = (context_window * 85) / 100;
-    let mut state = format!(
-        "Task: {}\n\nCandidate Bodies:\n",
-        sanitize_delimiters(&query.raw_intent)
-    );
+    let mut state = format!("Task: {}\n\nCandidate Bodies:\n", model_task(query));
     let mut used_tokens = estimate_tokens(&state);
     let mut questions = BTreeMap::new();
     let mut tag_map = Vec::with_capacity(candidates.len());
@@ -445,7 +464,10 @@ fn build_fine_request<'a>(
             &query.terms,
             line_limit,
         ));
-        let entry = format!("[{tag}] {}\n{view}\n[/{tag}]\n", cand.block.file_path);
+        let entry = format!(
+            "[{tag}] {}\n{view}\n[/{tag}]\n",
+            model_location(&cand.block)
+        );
         let entry_tokens = estimate_tokens(&entry);
         if !questions.is_empty() && used_tokens + entry_tokens > token_cap {
             break;

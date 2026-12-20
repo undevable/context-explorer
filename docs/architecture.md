@@ -303,6 +303,8 @@ Rankings are merged with **weighted Reciprocal Rank Fusion**, and scope hints ap
 - **Pinning:** blocks whose *name* exactly matches a symbol the agent supplied are always scored in the fine pass and never returned below `skeleton`. Identifier-shaped words written in the intent itself (`jsonable_encoder`, `getCookie`, `OAuth2PasswordBearer`) also pin, but only on a case-sensitive match against a code block. Pinning never applies to body text, and the number of pinned blocks is capped.
 - **Body-match bypass:** blocks with a strong lexical match *in the body* skip the coarse pass, so functions with generic names (`handle`, `process`) are judged on their content. The number of bypassed blocks is capped. Bypass only decides which pass scores a block; it does not move the block up the candidate order, which is also the degraded ranking.
 
+For caller and reference queries, a pinned symbol also contributes up to 32 reverse call candidates per name (`related`). These are name-based hints, not verified type resolutions. Both model passes see explicit identifiers, preferred paths and scoped method names. When too few blocks survive the coarse pass, retrieval fills the fine pass up to six candidates, subject to the model limit. After packing, pinned full definitions appear first without displacing other blocks from the budget.
+
 A further retrieval signal (for example, a small code-embedding retriever) can be added later behind the same interface without changing other components.
 
 #### Relevance Scoring
@@ -572,7 +574,9 @@ capabilities() -> { question_types, max_questions, context_window }
 Adapters exist per runtime (Ollama `/v1/systemone`, SGLang, vLLM). The Relevance Engine selects its question formulation from `capabilities()`, so switching runtimes requires no change elsewhere.
 
 ### 9.4. Error Contract
-Errors are returned as MCP tool errors with a code and a message:
+MCP tool errors include `error.code`, `error.message` and `error.suggestion`.
+Degraded or empty searches and ambiguous or deleted symbols can return a top-level
+`suggestion` on a successful response. These hints do not change the error or status codes.
 
 | Code | When |
 |---|---|

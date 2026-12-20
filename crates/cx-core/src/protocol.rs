@@ -89,12 +89,24 @@ pub fn mcp_tool_ok(payload: &Value) -> Value {
     })
 }
 
+pub fn error_suggestion(code: &str) -> &'static str {
+    match code {
+        "WORKSPACE_NOT_ALLOWED" => "Use `cx list` and retry with the intended allowed root. Ask the owner before registering a new repository.",
+        "PATH_OUTSIDE_ROOT" => "Use a repository-relative file path from explore_codebase. Do not follow symlinks outside the root.",
+        "WORKSPACE_NOT_INDEXED" => "Check the workspace and ignore rules. If indexing is in progress, retry once after it finishes.",
+        "INVALID_INPUT" => "Check tools/list for required arguments and limits. Pass an absolute directory as workspace_root.",
+        "ENGINE_UNAVAILABLE" => "Check `cx status` and `cxd --version`. Ensure cx and cxd are installed together, then reconnect the MCP client.",
+        _ => "Check `cx status`. If the problem persists, report the error code and a minimal reproduction without secrets.",
+    }
+}
+
 /// Build an MCP `tools/call` tool error payload (§9.4).
 pub fn mcp_tool_error(code: &str, message: &str) -> Value {
     let body = json!({
         "error": {
             "code": code,
-            "message": message
+            "message": message,
+            "suggestion": error_suggestion(code)
         }
     });
     json!({

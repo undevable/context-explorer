@@ -67,6 +67,15 @@ The script downloads the prebuilt `cx` + `cxd` binaries for your platform from G
 | `--no-config` | Skip creating the config file |
 | `--uninstall` | Stop `cxd` and remove both binaries |
 
+### Update
+
+Run `cx update --check` to check the latest stable release without changing anything.
+Run `cx update` to upgrade both binaries in their current directory. It needs `tar`,
+checks the release archive against its SHA-256 file and verifies both versions before
+replacing either binary. It leaves the config and allowed workspaces alone. Reconnect
+your MCP client after the upgrade so it starts the new daemon. If your version predates
+`cx update`, run the installer above once instead.
+
 ## Quick Start
 
 1. Allow the repositories `cx` may index and pick a decision-model backend:
@@ -81,6 +90,12 @@ The script downloads the prebuilt `cx` + `cxd` binaries for your platform from G
    ```
    Zed / other clients: command `cx`, args `["mcp"]`.
 3. Check the daemon with `cx status`, or watch it live with `cx top`.
+
+Pass the repository path directly as `workspace_root`. A folder containing just one
+allowed root also works: use `resolved_workspace_root` to interpret relative paths.
+If several roots match, choose one from the error message. MCP tool errors include
+`error.suggestion` alongside the existing code and message. For degraded searches,
+use the returned blocks and check the optional top-level `suggestion` before retrying.
 
 ### Managing config
 

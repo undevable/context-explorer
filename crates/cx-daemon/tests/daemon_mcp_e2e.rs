@@ -145,6 +145,35 @@ async fn daemon_unix_socket_permissions_handshake_and_mcp_tools_roundtrip() {
     let parsed: serde_json::Value = serde_json::from_str(body_text).unwrap();
     assert_eq!(parsed["blocks"][0]["symbol_id"], "src/lib.rs::greet_user");
 
+    for (root, code, action) in [
+        ("relative", "INVALID_INPUT", "workspace_root"),
+        (
+            sock_dir.to_str().unwrap(),
+            "WORKSPACE_NOT_ALLOWED",
+            "cx list",
+        ),
+    ] {
+        let response = rpc_call(
+            &mut reader,
+            &mut wh,
+            json!({
+                "jsonrpc": "2.0", "id": 40, "method": "tools/call",
+                "params": {"name": "workspace_overview", "arguments": {"workspace_root": root}}
+            }),
+        )
+        .await
+        .result
+        .unwrap();
+        assert_eq!(response["isError"], true);
+        let payload: serde_json::Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["error"]["code"], code);
+        assert!(payload["error"]["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains(action));
+    }
+
     // 4. `ping`, `resolve_symbol`, `cx/status`, `cx/shutdown`
     let ping = rpc_call(
         &mut reader,

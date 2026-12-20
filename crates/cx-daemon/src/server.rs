@@ -2,7 +2,9 @@ use cx_core::protocol::{
     mcp_tool_error, mcp_tool_ok, mcp_tools_list, HelloParams, HelloResult, JsonRpcRequest,
     JsonRpcResponse, MCP_PROTOCOL_VERSION, PROTOCOL_VERSION,
 };
-use cx_core::types::{ExploreCodebaseInput, ResolveSymbolInput, WorkspaceOverviewInput};
+use cx_core::types::{
+    DegradedReason, ExploreCodebaseInput, ResolveStatus, ResolveSymbolInput, WorkspaceOverviewInput,
+};
 use cx_engine::scheduler::EngineService;
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
@@ -307,7 +309,18 @@ async fn handle_tool_call(
         "explore_codebase" => match serde_json::from_value::<ExploreCodebaseInput>(arguments) {
             Ok(input) => match service.explore_codebase(session_id, input).await {
                 Ok(out) => {
-                    let val = serde_json::to_value(out).unwrap_or_else(|_| json!({}));
+                    let suggestion = match out.stats.degraded_reason {
+                        Some(DegradedReason::ModelUnavailable) => Some("Use the retrieval results now. Check `cx config get model.backend` and model availability before retrying."),
+                        Some(DegradedReason::ModelLoading | DegradedReason::IndexWarming) => Some("Use the available results and retry once after warm-up."),
+                        Some(DegradedReason::QueueTimeout) => Some("Use the available results. Send the next request sequentially instead of in parallel."),
+                        Some(DegradedReason::Deadline) => Some("Use the available results. Retry with a narrower workspace or check `cx config get limits.deadline_ms`."),
+                        None if out.blocks.is_empty() => Some("Retry with exact identifiers in keywords_or_symbols or use workspace_overview to choose a scope."),
+                        None => None,
+                    };
+                    let mut val = serde_json::to_value(out).unwrap_or_else(|_| json!({}));
+                    if let Some(hint) = suggestion {
+                        val["suggestion"] = json!(hint);
+                    }
                     JsonRpcResponse::ok(id, mcp_tool_ok(&val))
                 }
                 Err(err) => JsonRpcResponse::ok(id, mcp_tool_error(err.code(), &err.to_string())),
@@ -323,7 +336,13 @@ async fn handle_tool_call(
         "resolve_symbol" => match serde_json::from_value::<ResolveSymbolInput>(arguments) {
             Ok(input) => match service.resolve_symbol(session_id, input).await {
                 Ok(out) => {
-                    let val = serde_json::to_value(out).unwrap_or_else(|_| json!({}));
+                    let status = out.status;
+                    let mut val = serde_json::to_value(out).unwrap_or_else(|_| json!({}));
+                    match status {
+                        ResolveStatus::Ambiguous => val["suggestion"] = json!("Compare candidates by path and line range. Call resolve_symbol with the chosen symbol_id before editing."),
+                        ResolveStatus::Deleted => val["suggestion"] = json!("Run explore_codebase with the previous symbol name in keywords_or_symbols to find its replacement."),
+                        _ => {}
+                    }
                     JsonRpcResponse::ok(id, mcp_tool_ok(&val))
                 }
                 Err(err) => JsonRpcResponse::ok(id, mcp_tool_error(err.code(), &err.to_string())),
